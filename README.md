@@ -167,6 +167,8 @@ failures, missing resources and database errors.
 
 Each test runs against its own **in-memory SQLite database**, so tests are
 isolated from each other and never touch a development or production database.
+Foreign keys are enforced (`PRAGMA foreign_keys=ON`), as in PostgreSQL, so
+`ON DELETE CASCADE` and references to missing rows behave like in production.
 
 ### Test structure
 
@@ -176,6 +178,7 @@ isolated from each other and never touch a development or production database.
 | `tests/helpers.py`                   | `field()`, `raise_error()` and `stub_validation()` helpers |
 | `tests/test_<resource>_routes.py`    | Endpoint tests per blueprint, grouped by endpoint          |
 | `tests/test_services.py`             | Transaction behavior and errors of the service layer       |
+| `tests/test_database_setup.py`       | Guards that the test database enforces foreign keys        |
 | `tests/test_resource_access.py`      | Unit tests for the ownership-aware lookup helpers          |
 | `tests/test_authorization.py`        | Ownership checks for delete endpoints                      |
 | `tests/test_security_regressions.py` | Regression tests for cross-account access                  |
