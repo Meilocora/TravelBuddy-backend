@@ -22,7 +22,9 @@ class MinorStageValidation(Validation):
             minorStage['title']['isValid'] = False
             
         assigned_title_val = MinorStageValidation().validate_title(minorStage['title']['value'], assigned_titles)
-        if assigned_title_val and old_minor_stage and minorStage['title']['value'] != old_minor_stage.title:
+        # On update the stage's own title is part of assigned_titles, so it only counts as a duplicate if it changed.
+        title_changed = old_minor_stage is None or minorStage['title']['value'] != old_minor_stage.title
+        if assigned_title_val and title_changed:
             minorStage['title']['errors'].append(f", {assigned_title_val}")
             minorStage['title']['isValid'] = False
                       
