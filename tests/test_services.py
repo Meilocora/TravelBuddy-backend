@@ -152,6 +152,36 @@ def test_update_journey_removes_country_without_custom_country(user_id):
     assert updated.countries == "Portugal"
 
 
+def test_update_journey_removing_country_deletes_its_stages_completely(user_id):
+    """Major stages of a removed country are deleted together with everything below them."""
+    data = _journey_data()
+    data["countries"] = field("Portugal, Spain")
+    data["duration_days"] = field(12)
+    journey = journey_service.create_journey(user_id, data)
+    portugal = major_stage_service.create_major_stage(user_id, journey.id, _major_stage_data())
+    spain_data = _major_stage_data("Spanish Coast")
+    spain_data["country"] = field("Spain")
+    spain_data["position"] = field(2)
+    spain_data["budget"] = field(1000)
+    spain = major_stage_service.create_major_stage(user_id, journey.id, spain_data)
+    minor_stage_service.create_minor_stage(user_id, portugal.id, _minor_stage_data("Porto", 1))
+    minor_stage_service.create_minor_stage(user_id, spain.id, _minor_stage_data("Sevilla", 1))
+    db.session.commit()
+    spain_id = spain.id
+
+    updated_data = _journey_data()
+    updated_data["duration_days"] = field(12)
+    journey_service.update_journey(user_id, journey.id, updated_data)
+    db.session.commit()
+
+    assert [stage.title for stage in db.session.execute(db.select(MajorStage)).scalars()] == ["Portugal Coast"]
+    assert [stage.title for stage in db.session.execute(db.select(MinorStage)).scalars()] == ["Porto"]
+    assert _count(Accommodation) == 1
+    # Costs of the journey, of the Portugal major stage and of Porto remain
+    assert _count(Costs) == 3
+    assert db.session.execute(db.select(Costs).filter_by(major_stage_id=spain_id)).first() is None
+
+
 @pytest.mark.parametrize("title", ["Porto", "Portugal Trip", "Portugal Coast"])
 def test_create_minor_stage_rejects_assigned_title(user_id, title):
     """A new minor stage may not reuse the title of any journey or stage of the user."""

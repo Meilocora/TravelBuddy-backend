@@ -107,10 +107,12 @@ def update_journey(user_id, journey_id, data):
     former_countries = set(journey.countries.split(', '))
 
     for removed_country in former_countries - current_countries:
-        db.session.execute(db.delete(MajorStage).where(
-            MajorStage.journey_id == journey.id,
-            MajorStage.country == removed_country,
-        ))
+        # Deleted through the session (not a bulk DELETE) so the ORM cascades remove
+        # minor stages, costs, accommodations etc. even if the database does not
+        # enforce foreign keys (SQLite).
+        for major_stage in major_stages:
+            if major_stage.country == removed_country:
+                db.session.delete(major_stage)
         # A link only exists if the user has the country as custom country
         custom_country = _find_custom_country(user_id, removed_country)
         if custom_country:
