@@ -140,6 +140,18 @@ def test_validation_failure_returns_form_values_with_errors(user_id):
     assert error.value.form_values["name"]["errors"]
 
 
+def test_update_journey_removes_country_without_custom_country(user_id):
+    """Removing a country the user has no custom country for must not crash."""
+    data = _journey_data()
+    data["countries"] = field("Portugal, Spain")
+    journey = journey_service.create_journey(user_id, data)
+    db.session.commit()
+
+    updated = journey_service.update_journey(user_id, journey.id, _journey_data())
+
+    assert updated.countries == "Portugal"
+
+
 @pytest.mark.parametrize("title", ["Porto", "Portugal Trip", "Portugal Coast"])
 def test_create_minor_stage_rejects_assigned_title(user_id, title):
     """A new minor stage may not reuse the title of any journey or stage of the user."""

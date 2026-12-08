@@ -111,11 +111,13 @@ def update_journey(user_id, journey_id, data):
             MajorStage.journey_id == journey.id,
             MajorStage.country == removed_country,
         ))
+        # A link only exists if the user has the country as custom country
         custom_country = _find_custom_country(user_id, removed_country)
-        db.session.execute(db.delete(JourneysCustomCountriesLink).where(
-            JourneysCustomCountriesLink.journey_id == journey.id,
-            JourneysCustomCountriesLink.custom_country_id == custom_country.id,
-        ))
+        if custom_country:
+            db.session.execute(db.delete(JourneysCustomCountriesLink).where(
+                JourneysCustomCountriesLink.journey_id == journey.id,
+                JourneysCustomCountriesLink.custom_country_id == custom_country.id,
+            ))
 
     # Link countries that were added to the journey
     for added_country in current_countries - former_countries:
