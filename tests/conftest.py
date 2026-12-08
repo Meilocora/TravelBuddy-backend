@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 import jwt
 import pytest
+from sqlalchemy import event
 from sqlalchemy.pool import StaticPool
 
 # Importing the models module registers every model with SQLAlchemy,
@@ -45,6 +46,19 @@ END = datetime(2026, 9, 10, 20, 0)
 # ---------------------------------------------------------------------------
 
 
+def _enable_foreign_keys(dbapi_connection, _connection_record):
+    """
+    Makes SQLite enforce foreign keys, as PostgreSQL in production does.
+
+    SQLite ignores FOREIGN KEY constraints (including ON DELETE CASCADE) unless
+    ``PRAGMA foreign_keys=ON`` is set on the connection. Without it, tests
+    would accept orphaned rows and dangling ids that production rejects.
+    """
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
+
+
 @pytest.fixture(scope="session")
 def flask_app():
     """
@@ -68,7 +82,7 @@ def flask_app():
         # while the token check uses app.config. Align both for all tests.
         mp.setattr("app.routes.auth_routes.SECRET_KEY", TEST_SECRET_KEY)
 
-        yield create_app({
+        app = create_app({
             "TESTING": True,
             "SECRET_KEY": TEST_SECRET_KEY,
             # "sqlite://" without a file path means: in-memory database.
@@ -90,6 +104,13 @@ def flask_app():
                 "connect_args": {"check_same_thread": False},
             },
         })
+
+        # Registered on this test engine only, before its first connection is
+        # opened, so the one connection StaticPool hands out has the PRAGMA set.
+        with app.app_context():
+            event.listen(db.engine, "connect", _enable_foreign_keys)
+
+        yield app
 
 
 @pytest.fixture()
