@@ -110,8 +110,6 @@ def create_app(config=None):
 
     return app
 
-# TODO: Extend tests to validations
-
 if __name__ == "__main__":
     app = create_app()
 

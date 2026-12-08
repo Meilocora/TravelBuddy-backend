@@ -14,8 +14,9 @@ from app.models import Costs, Journey, MajorStage, MinorStage
 from db import db
 
 ROUTES = "app.routes.major_stage_routes"
-VALIDATE_CREATE = f"{ROUTES}.MajorStageValidation.validate_major_stage"
-VALIDATE_UPDATE = f"{ROUTES}.MajorStageValidation.validate_major_stage_update"
+SERVICE = "app.services.major_stage_service"
+VALIDATE_CREATE = f"{SERVICE}.MajorStageValidation.validate_major_stage"
+VALIDATE_UPDATE = f"{SERVICE}.MajorStageValidation.validate_major_stage_update"
 
 
 def _major_payload(title="Paris", country="Germany"):
@@ -265,11 +266,6 @@ def test_delete_foreign_major_stage_returns_404(client, auth_header, ownership_d
     assert db.session.get(MajorStage, ownership_data["major_b_id"]) is not None
 
 
-@pytest.mark.xfail(
-    raises=AttributeError,
-    strict=True,
-    reason="Known bug: the route dereferences the journey before checking that the stage exists.",
-)
 def test_delete_unknown_major_stage_returns_404(client, auth_header, route_graph_data):
     """Deleting a non-existent major stage should return 404."""
     response = client.delete(

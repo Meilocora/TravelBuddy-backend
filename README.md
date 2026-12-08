@@ -31,24 +31,26 @@ flowchart LR
 
 The mobile client communicates with the backend through JSON-based REST endpoints. Authentication is handled with JWT access and refresh tokens.
 
+Creating, updating and deleting journeys, major stages and minor stages goes through a **service layer** (`app/services/`). Routes only parse the request, call a service and build the response. Services validate the data, check ownership and change the database, but never commit: the caller decides when a unit of work is complete. This allows several services to be combined into one transaction, e.g. to import a complete trip plan that is either created entirely or not at all.
+
 ---
 
 ## Tech Stack
 
-| Area                | Technology                                         |
-| ------------------- | -------------------------------------------------- |
-| **Language**        | Python 3.12                                        |
-| **Web Framework**   | Flask                                              |
-| **ORM**             | SQLAlchemy 2 / Flask-SQLAlchemy                    |
-| **API**             | REST / JSON                                        |
-| **Authentication**  | JWT access & refresh tokens (PyJWT), bcrypt        |
-| **Database**        | PostgreSQL (Docker), SQLite (tests)                |
+| Area                | Technology                                            |
+| ------------------- | ----------------------------------------------------- |
+| **Language**        | Python 3.12                                           |
+| **Web Framework**   | Flask                                                 |
+| **ORM**             | SQLAlchemy 2 / Flask-SQLAlchemy                       |
+| **API**             | REST / JSON                                           |
+| **Authentication**  | JWT access & refresh tokens (PyJWT), bcrypt           |
+| **Database**        | PostgreSQL (Docker), SQLite (tests)                   |
 | **Geo & Currency**  | geopy, timezonefinder, countryinfo, CurrencyConverter |
-| **Testing**         | pytest, pytest-cov                                 |
-| **Static Analysis** | Ruff                                               |
-| **CI**              | GitHub Actions                                     |
-| **Deployment**      | Docker, Docker Compose, Gunicorn                   |
-| **Configuration**   | python-dotenv                                      |
+| **Testing**         | pytest, pytest-cov                                    |
+| **Static Analysis** | Ruff                                                  |
+| **CI**              | GitHub Actions                                        |
+| **Deployment**      | Docker, Docker Compose, Gunicorn                      |
+| **Configuration**   | python-dotenv                                         |
 
 ---
 
@@ -168,14 +170,15 @@ isolated from each other and never touch a development or production database.
 
 ### Test structure
 
-| File                              | Purpose                                                          |
-| --------------------------------- | ---------------------------------------------------------------- |
-| `tests/conftest.py`               | App, client and auth fixtures, plus shared test data             |
-| `tests/helpers.py`                | `field()`, `raise_error()` and `stub_validation()` helpers       |
-| `tests/test_<resource>_routes.py` | Endpoint tests per blueprint, grouped by endpoint                |
-| `tests/test_resource_access.py`   | Unit tests for the ownership-aware lookup helpers                |
-| `tests/test_authorization.py`     | Ownership checks for delete endpoints                            |
-| `tests/test_security_regressions.py` | Regression tests for cross-account access                     |
+| File                                 | Purpose                                                    |
+| ------------------------------------ | ---------------------------------------------------------- |
+| `tests/conftest.py`                  | App, client and auth fixtures, plus shared test data       |
+| `tests/helpers.py`                   | `field()`, `raise_error()` and `stub_validation()` helpers |
+| `tests/test_<resource>_routes.py`    | Endpoint tests per blueprint, grouped by endpoint          |
+| `tests/test_services.py`             | Transaction behavior and errors of the service layer       |
+| `tests/test_resource_access.py`      | Unit tests for the ownership-aware lookup helpers          |
+| `tests/test_authorization.py`        | Ownership checks for delete endpoints                      |
+| `tests/test_security_regressions.py` | Regression tests for cross-account access                  |
 
 Two fixtures provide test data:
 
@@ -250,6 +253,10 @@ TravelBuddy-backend/
 │   │   ├── route_protection.py   # @token_required decorator (JWT check)
 │   │   ├── db_util.py            # Shared queries, stage ordering and date recalculation
 │   │   └── util.py               # Date parsing, cost calculation, geo and currency helpers
+│   │
+│   ├── services/
+│   │   ├── *_service.py          # Business logic for journeys and stages (no commit)
+│   │   └── errors.py             # NotFoundError, ValidationFailed
 │   │
 │   ├── validation/               # Form validation per resource
 │   └── models.py                 # SQLAlchemy models
@@ -426,6 +433,88 @@ Current development focuses primarily on:
 - API consistency
 
 The project is not currently operated as a production commercial service.
+
+---
+
+## Roadmap
+
+### Planned: Daily Travel Briefing
+
+An opt-in feature that generates a daily briefing for active journeys, so travelers can see at a glance what the next day holds: schedule, weather, restaurants, sights and news.
+
+Design principles:
+
+- **Deterministic pipeline instead of an autonomous agent:** fetch data → filter → summarize. Cheaper, faster and more predictable for a recurring, well-defined task.
+- **Facts come from APIs, not from the LLM:** the model only selects and phrases; restaurants, sights and weather are taken from external data sources.
+- **Pre-generated and available offline:** briefings are created ahead of time, since connectivity while traveling is often poor.
+
+#### Settings
+
+- [ ] User settings model: opt-in, delivery time, language, home country for news
+- [ ] Selectable briefing modules (schedule, weather, restaurants, sights, destination news, home-country news)
+- [ ] Endpoints to read and update briefing settings, including ownership checks and tests
+
+#### Data sources
+
+- [ ] Next-day schedule from existing journey data (minor stage, accommodation, transportation, activities)
+- [ ] Weather integration (e.g. Open-Meteo)
+- [ ] Places integration for restaurants and sights (Google Places, Foursquare or OpenStreetMap); check pricing and caching terms
+- [ ] News integration for destination and home country (e.g. RSS feeds); check licensing terms
+
+#### Generation & delivery
+
+- [ ] Scheduler that generates the briefing the evening before, in the traveler's local timezone
+- [ ] LLM summarization with structured output (Pydantic schema)
+- [ ] Persist generated briefings and expose them via an endpoint for offline reading in the app
+- [ ] Push notification when a new briefing is available (frontend / Expo)
+
+#### Quality & cost
+
+- [ ] Tests with mocked external APIs
+- [ ] Evals for briefing quality (relevance, no invented places)
+- [ ] Cost control: per-user limits and caching of API responses within the providers' terms
+
+### Later: Briefing Follow-up Agent
+
+- [ ] Chat agent for open follow-up questions on a briefing (e.g. "Rain tomorrow – what are the alternatives?", "Vegan restaurant near my accommodation") using tool calling or LangChain Deep Agents
+
+### Planned: Trip Planning Agent
+
+A chat agent that plans a trip together with the user: it asks about preferences, researches the web for routes, accommodations and sights, and builds a complete journey with major stages, minor stages, accommodations, activities, transportation and places to visit.
+
+Design principles:
+
+- **Draft first, commit on confirmation:** the agent never writes to the journey tables. It builds a trip draft that the app shows as a preview; only when the user confirms is the draft created in a single database transaction. A failed import leaves no partial journey behind, and content from web pages (prompt injection) can at most change the draft.
+- **Existing validation as feedback:** drafts are checked with the same validators as the app's forms; validation errors are returned to the agent so it can correct the draft itself.
+- **Facts from sources, coordinates from the backend:** recommendations keep their source URLs; coordinates are resolved by geocoding in the backend instead of being generated by the model.
+- **User id from the token only:** every tool receives the user id from the JWT on the server; the agent can never choose it.
+
+#### Foundation
+
+- [x] Service layer for journeys, major stages and minor stages that routes and the draft import share (no commit inside services)
+- [x] Enforce unique minor stage titles on create (previously only checked on update)
+- [ ] Adapter from the draft schema to the validators' form format
+
+#### Draft & import
+
+- [ ] Trip draft schema (Pydantic) mirroring journey → major stages → minor stages → accommodation, activities, transportation, places to visit, with source URLs
+- [ ] `trip_drafts` table (user, chat session, plan as JSON, status)
+- [ ] Endpoint to import a confirmed draft in one transaction, testable with hand-written drafts before any LLM is involved
+
+#### Agent
+
+- [ ] Agent with read and draft tools only (`get_user_context`, `save_draft`, `validate_draft`); no tool that commits
+- [ ] Web research with web search and web fetch, including sources in the draft
+- [ ] Geocoding of places and accommodations in the backend
+- [ ] Chat UI with streaming and progress updates (frontend / Expo)
+- [ ] Editing existing journeys via chat, with the draft shown as a diff against the journey
+
+#### Quality & cost
+
+- [ ] Per-user limits for sessions and web searches, token budget per session
+- [ ] Evals: drafts pass validation, budget is respected, no invented places
+
+The LLM client, per-user cost limits and the language setting are shared with the Daily Travel Briefing and should be built once for both features.
 
 ---
 

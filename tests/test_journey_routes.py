@@ -14,6 +14,7 @@ from app.models import Costs, CustomCountry, Journey, MajorStage, Spendings
 from db import db
 
 ROUTES = "app.routes.journey_routes"
+SERVICE = "app.services.journey_service"
 
 
 def _journey_payload(name="New Journey", countries="Germany"):
@@ -49,8 +50,8 @@ def _create_custom_country(name, user_id):
 @pytest.fixture()
 def valid_update(monkeypatch):
     """Accepts every journey update and skips the major-stage date recalculation."""
-    monkeypatch.setattr(f"{ROUTES}.JourneyValidation.validate_journey_update", stub_validation(True))
-    monkeypatch.setattr(f"{ROUTES}.recalculate_major_stage_dates", lambda journey: None)
+    monkeypatch.setattr(f"{SERVICE}.JourneyValidation.validate_journey_update", stub_validation(True))
+    monkeypatch.setattr(f"{SERVICE}.recalculate_major_stage_dates", lambda journey: None)
 
 
 def _post_update(client, auth_header, route_graph_data, payload):
@@ -96,7 +97,7 @@ def test_get_stages_data_error_returns_500(client, auth_header, route_graph_data
 
 def test_create_journey_success(client, auth_header, route_graph_data, monkeypatch):
     """A valid journey is stored for the authenticated user."""
-    monkeypatch.setattr(f"{ROUTES}.JourneyValidation.validate_journey", stub_validation(True))
+    monkeypatch.setattr(f"{SERVICE}.JourneyValidation.validate_journey", stub_validation(True))
 
     response = client.post(
         "/journey/create-journey",
@@ -113,7 +114,7 @@ def test_create_journey_success(client, auth_header, route_graph_data, monkeypat
 
 def test_create_journey_validation_fail(client, auth_header, route_graph_data, monkeypatch):
     """Invalid form values are rejected with 400."""
-    monkeypatch.setattr(f"{ROUTES}.JourneyValidation.validate_journey", stub_validation(False))
+    monkeypatch.setattr(f"{SERVICE}.JourneyValidation.validate_journey", stub_validation(False))
 
     response = client.post(
         "/journey/create-journey",
@@ -124,13 +125,25 @@ def test_create_journey_validation_fail(client, auth_header, route_graph_data, m
     assert response.status_code == 400
 
 
-def test_create_journey_lookup_error_returns_400(client, auth_header, route_graph_data, monkeypatch):
-    """An unexpected error while collecting existing titles returns 400."""
-    monkeypatch.setattr(f"{ROUTES}.get_users_stages_titles", raise_error)
+def test_create_journey_lookup_error_returns_500(client, auth_header, route_graph_data, monkeypatch):
+    """An unexpected database error while collecting existing titles is reported as 500."""
+    monkeypatch.setattr(f"{SERVICE}.get_users_stages_titles", raise_error)
 
     response = client.post(
         "/journey/create-journey",
         json=_journey_payload(),
+        headers=auth_header(route_graph_data["user_id"]),
+    )
+
+    assert response.status_code == 500
+
+
+def test_create_journey_invalid_json_returns_400(client, auth_header, route_graph_data):
+    """A request body that is not valid JSON is rejected with 400."""
+    response = client.post(
+        "/journey/create-journey",
+        data="not json",
+        content_type="application/json",
         headers=auth_header(route_graph_data["user_id"]),
     )
 
@@ -139,7 +152,7 @@ def test_create_journey_lookup_error_returns_400(client, auth_header, route_grap
 
 def test_create_journey_commit_error_returns_500(client, auth_header, route_graph_data, monkeypatch):
     """A failing database commit is reported as 500."""
-    monkeypatch.setattr(f"{ROUTES}.JourneyValidation.validate_journey", stub_validation(True))
+    monkeypatch.setattr(f"{SERVICE}.JourneyValidation.validate_journey", stub_validation(True))
     monkeypatch.setattr(f"{ROUTES}.db.session.commit", raise_error)
 
     response = client.post(
@@ -169,7 +182,7 @@ def test_update_journey_success(client, auth_header, route_graph_data, valid_upd
 
 def test_update_journey_not_found(client, auth_header, route_graph_data, monkeypatch):
     """Updating a journey the user does not own returns 404."""
-    monkeypatch.setattr(f"{ROUTES}.get_user_journey", lambda *args, **kwargs: None)
+    monkeypatch.setattr(f"{SERVICE}.get_user_journey", lambda *args, **kwargs: None)
 
     response = _post_update(client, auth_header, route_graph_data, _journey_payload())
 
@@ -183,7 +196,7 @@ def test_update_journey_validation_fail_returns_form_values(client, auth_header,
     Note: the route currently answers with 200 instead of 400 in this case
     (unlike all other update endpoints); this test documents that behavior.
     """
-    monkeypatch.setattr(f"{ROUTES}.JourneyValidation.validate_journey_update", stub_validation(False))
+    monkeypatch.setattr(f"{SERVICE}.JourneyValidation.validate_journey_update", stub_validation(False))
 
     response = _post_update(client, auth_header, route_graph_data, _journey_payload())
 
@@ -235,6 +248,8 @@ def test_update_journey_removes_major_stages_of_removed_country(client, auth_hea
     assert response.status_code == 200
     db.session.expire_all()
     assert db.session.get(MajorStage, france_stage_id) is None
+    # The response must not list the id of the deleted stage
+    assert response.get_json()["journey"]["majorStagesIds"] == [route_graph_data["major_stage_id"]]
 
 
 def test_update_journey_links_existing_custom_country(client, auth_header, route_graph_data, valid_update):

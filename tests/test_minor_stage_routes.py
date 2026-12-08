@@ -14,7 +14,8 @@ from app.models import Accommodation, Costs, Journey, MajorStage, MinorStage, Us
 from db import db
 
 ROUTES = "app.routes.minor_stage_routes"
-VALIDATE_MINOR_STAGE = f"{ROUTES}.MinorStageValidation.validate_minor_stage"
+SERVICE = "app.services.minor_stage_service"
+VALIDATE_MINOR_STAGE = f"{SERVICE}.MinorStageValidation.validate_minor_stage"
 
 
 def _minor_payload(title="Minor New", position=1, start="01.09.2026", end="02.09.2026", **overrides):
@@ -247,7 +248,7 @@ def test_update_minor_stage_updates_accommodation_and_coordinates(client, auth_h
 def test_update_minor_stage_rolls_back_when_cost_recalculation_fails(client, auth_header, monkeypatch):
     """If the cost recalculation fails, no partial changes are persisted."""
     user_id, major_stage_id, minor_stage_id = _create_stage_with_accommodation()
-    monkeypatch.setattr(f"{ROUTES}.calculate_journey_costs", raise_error)
+    monkeypatch.setattr(f"{SERVICE}.calculate_journey_costs", raise_error)
 
     response = client.post(
         _update_url(major_stage_id, minor_stage_id),
