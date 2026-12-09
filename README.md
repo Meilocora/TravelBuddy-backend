@@ -179,6 +179,7 @@ Foreign keys are enforced (`PRAGMA foreign_keys=ON`), as in PostgreSQL, so
 | `tests/test_<resource>_routes.py`    | Endpoint tests per blueprint, grouped by endpoint          |
 | `tests/test_services.py`             | Transaction behavior and errors of the service layer       |
 | `tests/test_database_setup.py`       | Guards that the test database enforces foreign keys        |
+| `tests/test_migrations.py`           | Migrations build the same schema as the models             |
 | `tests/test_resource_access.py`      | Unit tests for the ownership-aware lookup helpers          |
 | `tests/test_authorization.py`        | Ownership checks for delete endpoints                      |
 | `tests/test_security_regressions.py` | Regression tests for cross-account access                  |
@@ -272,7 +273,11 @@ TravelBuddy-backend/
 ├── .github/
 │   └── workflows/tests.yml       # Ruff + pytest CI
 ├── .env.example
-├── db.py                         # SQLAlchemy instance
+├── migrations/
+│   ├── versions/                 # One script per schema change (Alembic revisions)
+│   └── env.py                    # Alembic setup, uses the app's database connection
+│
+├── db.py                         # SQLAlchemy and Flask-Migrate instances, constraint naming
 ├── server.py                     # App factory (create_app) and dev server
 ├── Dockerfile
 ├── docker-compose.yml
@@ -301,12 +306,6 @@ use features that require it. Compose builds the database connection string
 itself; `SQLALCHEMY_DATABASE_URI` in `.env` is used only when running Python
 directly on your machine.
 
-For a new, empty local database only, create the tables once:
-
-```bash
-docker compose run --rm api python -c "from server import create_app; from db import db; app = create_app(); app.app_context().push(); db.create_all()"
-```
-
 Start the API and database:
 
 ```bash
@@ -317,10 +316,10 @@ docker compose logs -f api
 The API listens on http://localhost:5001. To stop the services, run
 `docker compose down`. The named PostgreSQL volume preserves your data.
 `docker compose down -v` also deletes that local database volume.
-`db.create_all()` creates missing tables but does not update existing tables.
-No migration tool is configured yet, so schema changes to existing tables must
-be applied manually when the models change. This Compose setup
-uses a separate local database; it does not copy data from an existing database.
+On every start, the `api` container first applies all pending
+[database migrations](#database-migrations) and only then starts Gunicorn; if a
+migration fails, the API does not start. This Compose setup uses a separate
+local database; it does not copy data from an existing database.
 The database is reachable by the API through the Compose hostname `db` and is
 not exposed to the host machine.
 
@@ -395,18 +394,57 @@ Secrets and credentials are intentionally excluded from version control.
 
 #### Run the backend
 
+Create or update the database schema, then start the server:
+
 ```bash
+flask --app server:create_app db upgrade
 python server.py
 ```
 
-The API will then be available using the configured host and port. On startup,
-`server.py` creates missing database tables automatically.
+The API will then be available using the configured host and port.
 
 For a production-like run, use Gunicorn (as in the `Dockerfile` and `Procfile`):
 
 ```bash
 gunicorn --bind 0.0.0.0:5001 "server:create_app()"
 ```
+
+### Database migrations
+
+The database schema is managed with [Alembic](https://alembic.sqlalchemy.org/)
+through [Flask-Migrate](https://flask-migrate.readthedocs.io/). Every schema
+change is a versioned script in `migrations/versions/`; the database records
+the revision it is at in the table `alembic_version`. All commands below are run
+from the repository root (with Docker Compose, prefix them with
+`docker compose run --rm api`).
+
+| Task | Command |
+| ---- | ------- |
+| Apply all pending migrations | `flask --app server:create_app db upgrade` |
+| Show the database's revision | `flask --app server:create_app db current` |
+| Create a migration after changing `app/models.py` | `flask --app server:create_app db migrate -m "short description"` |
+| Check that models and database match | `flask --app server:create_app db check` |
+| Revert the last migration | `flask --app server:create_app db downgrade` |
+
+Review every generated migration before committing it: autogenerate detects
+added and removed tables and columns, but data changes (copying or converting
+existing rows) have to be written by hand.
+
+**Existing databases created before migrations were introduced** (by
+`db.create_all()`) already contain the tables of the first revision `0001`.
+Mark them once as being at that revision instead of running it. Do this before
+the first start of a version that contains migrations; otherwise the automatic
+`db upgrade` tries to create the existing tables and the API does not start.
+
+```bash
+pg_dump ... > backup.sql                        # back up first
+flask --app server:create_app db stamp 0001      # records the revision, changes no tables
+flask --app server:create_app db upgrade         # applies later revisions, if any
+flask --app server:create_app db check           # should report no differences
+```
+
+If `db check` reports differences, the database had drifted from the models
+before; resolve them with a new migration.
 
 ---
 

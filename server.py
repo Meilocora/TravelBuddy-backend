@@ -16,7 +16,7 @@ from app.routes.place_routes import place_bp
 from app.routes.spending_routes import spending_bp
 from app.routes.transportation_routes import transportation_bp
 from app.routes.user_routes import user_bp
-from db import db
+from db import db, migrate
 
 load_dotenv()
 
@@ -37,6 +37,7 @@ def create_app(config=None):
 
     # Extensions
     db.init_app(app)
+    migrate.init_app(app, db)
 
     CORS(
         app,
@@ -113,11 +114,7 @@ def create_app(config=None):
 if __name__ == "__main__":
     app = create_app()
 
-    # For local development:
-    # create tables if they do not exist yet
-    with app.app_context():
-        db.create_all()
-
+    # The schema is managed by migrations: run ``flask db upgrade`` first.
     host = os.getenv("HOST", "127.0.0.1")
     port = int(os.getenv("PORT", "5001"))
     debug = os.getenv(
