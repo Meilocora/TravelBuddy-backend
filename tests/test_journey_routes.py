@@ -1,7 +1,7 @@
 """
 Tests for the journey endpoints (``/journey``).
 
-Journey validation and the recalculation of major-stage dates are stubbed
+Journey validation and the recalculation of stage dates are stubbed
 where the test is about route behavior rather than validation rules.
 """
 
@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 import pytest
 from helpers import field, raise_error, stub_validation
 
-from app.models import Costs, CustomCountry, Journey, MajorStage, Spendings
+from app.models import Costs, CustomCountry, Journey, Spendings, Stage, Transportation
 from db import db
 
 ROUTES = "app.routes.journey_routes"
@@ -49,9 +49,9 @@ def _create_custom_country(name, user_id):
 
 @pytest.fixture()
 def valid_update(monkeypatch):
-    """Accepts every journey update and skips the major-stage date recalculation."""
+    """Accepts every journey update and skips the stage date recalculation."""
     monkeypatch.setattr(f"{SERVICE}.JourneyValidation.validate_journey_update", stub_validation(True))
-    monkeypatch.setattr(f"{SERVICE}.recalculate_major_stage_dates", lambda journey: None)
+    monkeypatch.setattr(f"{SERVICE}.recalculate_stage_dates", lambda journey: None)
 
 
 def _post_update(client, auth_header, route_graph_data, payload):
@@ -75,7 +75,15 @@ def test_get_stages_data_success(client, auth_header, route_graph_data):
     )
 
     assert response.status_code == 200
-    assert "journeys" in response.get_json()
+    journey = response.get_json()["journeys"][0]
+    assert "majorStages" not in journey
+    stage = journey["stages"][0]
+    assert stage["id"] == route_graph_data["stage_id"]
+    assert stage["title"] == "Berlin"
+    assert stage["country"]["name"] == "Germany"
+    assert [t["id"] for t in stage["transportations"]] == [route_graph_data["transportation_id"]]
+    assert [a["id"] for a in stage["activities"]] == [route_graph_data["activity_id"]]
+    assert [s["id"] for s in stage["costs"]["spendings"]] == [route_graph_data["spending_id"]]
 
 
 def test_get_stages_data_error_returns_500(client, auth_header, route_graph_data, monkeypatch):
@@ -223,21 +231,26 @@ def test_update_journey_commit_error_returns_500(client, auth_header, route_grap
     assert response.status_code == 500
 
 
-def test_update_journey_removes_major_stages_of_removed_country(client, auth_header, route_graph_data, valid_update):
-    """Removing a country from a journey deletes the major stages located in it."""
-    france_stage = MajorStage(
-        title="France Stage",
-        scheduled_start_time=datetime(2026, 9, 5, 8, 0),
-        scheduled_end_time=datetime(2026, 9, 6, 8, 0),
+def test_update_journey_removes_stages_of_removed_country(client, auth_header, route_graph_data, valid_update):
+    """Removing a country deletes its stages with their children; the journey's spent money follows."""
+    france_stage = Stage(
+        title="Paris",
+        scheduled_start_time=datetime(2026, 9, 4, 8, 0),
+        scheduled_end_time=datetime(2026, 9, 5, 8, 0),
         duration_days=2,
-        additional_info="",
-        country="France",
         position=2,
+        country="France",
         journey_id=route_graph_data["journey_id"],
     )
     db.session.add(france_stage)
     db.session.flush()
-    db.session.add(Costs(major_stage_id=france_stage.id, budget=100, spent_money=0, money_exceeded=False))
+    db.session.add_all([
+        Costs(stage_id=france_stage.id, budget=100, spent_money=0, money_exceeded=False),
+        Transportation(
+            type="Train", start_time=datetime(2026, 9, 4, 8, 0), arrival_time=datetime(2026, 9, 4, 12, 0),
+            place_of_departure="Berlin", place_of_arrival="Paris", transportation_costs=300, stage_id=france_stage.id,
+        ),
+    ])
     db.session.commit()
     france_stage_id = france_stage.id
     _create_custom_country("France", route_graph_data["user_id"])
@@ -247,9 +260,13 @@ def test_update_journey_removes_major_stages_of_removed_country(client, auth_hea
 
     assert response.status_code == 200
     db.session.expire_all()
-    assert db.session.get(MajorStage, france_stage_id) is None
+    assert db.session.get(Stage, france_stage_id) is None
+    assert db.session.execute(db.select(Transportation).filter_by(stage_id=france_stage_id)).first() is None
+    journey_json = response.get_json()["journey"]
     # The response must not list the id of the deleted stage
-    assert response.get_json()["journey"]["majorStagesIds"] == [route_graph_data["major_stage_id"]]
+    assert journey_json["stagesIds"] == [route_graph_data["stage_id"]]
+    # Berlin: train (100) + activity (20) + spending (15); the Paris train no longer counts
+    assert journey_json["costs"]["spent_money"] == 135
 
 
 def test_update_journey_links_existing_custom_country(client, auth_header, route_graph_data, valid_update):

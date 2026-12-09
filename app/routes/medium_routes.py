@@ -2,7 +2,7 @@ from flask import Blueprint, jsonify, request
 
 from app.models import Medium
 from app.routes.db_util import fetch_media
-from app.routes.resource_access import get_user_medium, get_user_minor_stage, get_user_place
+from app.routes.resource_access import get_user_medium, get_user_place, get_user_stage
 from app.routes.route_protection import token_required
 from app.routes.util import parseDateTime
 from db import db
@@ -26,21 +26,21 @@ def add_media(current_user):
     try:
         mediumData = request.get_json()
         
-        minor_stage_id = (
-            mediumData.get("minorStageId", {}).get("value")
+        stage_id = (
+            mediumData.get("stageId", {}).get("value")
         )
         
-        minor_stage = None
+        stage = None
 
-        if minor_stage_id is not None:
-            minor_stage = get_user_minor_stage(
+        if stage_id is not None:
+            stage = get_user_stage(
                 current_user,
-                int(minor_stage_id),
+                int(stage_id),
             )
 
-            if minor_stage is None:
+            if stage is None:
                 return jsonify({
-                    "error": "Minor stage not found"
+                    "error": "Stage not found"
                 }), 404
                 
     except Exception:
@@ -59,7 +59,7 @@ def add_media(current_user):
             description=mediumData['description']['value'],
             duration=mediumData.get('duration', {}).get('value', None),
             user_id=current_user,
-            minor_stage_id=mediumData.get('minorStageId', {}).get('value', None),
+            stage_id=mediumData.get('stageId', {}).get('value', None),
             place_to_visit_id=mediumData.get('placeToVisitId', {}).get('value', None),
             storage_type=mediumData['storageType'],
             asset_id=mediumData.get('assetId', {}).get('value', None),
@@ -80,21 +80,21 @@ def update_medium(current_user, mediumId):
     try:
         mediumData = request.get_json()
         
-        minor_stage_id = (
-            mediumData.get("minorStageId", {}).get("value")
+        stage_id = (
+            mediumData.get("stageId", {}).get("value")
         )
         
-        minor_stage = None
+        stage = None
 
-        if minor_stage_id is not None:
-            minor_stage = get_user_minor_stage(
+        if stage_id is not None:
+            stage = get_user_stage(
                 current_user,
-                int(minor_stage_id),
+                int(stage_id),
             )
 
-            if minor_stage is None:
+            if stage is None:
                 return jsonify({
-                    "error": "Minor stage not found"
+                    "error": "Stage not found"
                 }), 404
 
         place_id = (
@@ -138,7 +138,7 @@ def update_medium(current_user, mediumId):
             longitude=mediumData.get('longitude', {}).get('value', None),
             timestamp=parseDateTime(mediumData['timestamp']['value']),
             description=mediumData['description']['value'],
-            minor_stage_id=minor_stage_id,
+            stage_id=stage_id,
             place_to_visit_id=place_id,
             duration=old_medium.duration,
             storage_type=old_medium.storage_type,

@@ -2,7 +2,7 @@
 Tests for the media endpoints (``/medium``).
 
 A medium (image/video) belongs to a user and can optionally be linked to a
-minor stage and/or a place to visit.
+stage and/or a place to visit.
 """
 
 from helpers import field, raise_error
@@ -13,7 +13,7 @@ from db import db
 ROUTES = "app.routes.medium_routes"
 
 
-def _medium_payload(minor_stage_id=None, place_id=None):
+def _medium_payload(stage_id=None, place_id=None):
     """Builds a medium form; ``mediumType`` and ``storageType`` are sent as plain values."""
     return {
         "mediumType": "image",
@@ -25,7 +25,7 @@ def _medium_payload(minor_stage_id=None, place_id=None):
         "timestamp": field("01.09.2026 10:00"),
         "description": field("new"),
         "duration": field(None),
-        "minorStageId": field(minor_stage_id),
+        "stageId": field(stage_id),
         "placeToVisitId": field(place_id),
         "storageType": "local",
         "assetId": field("asset-2"),
@@ -33,8 +33,8 @@ def _medium_payload(minor_stage_id=None, place_id=None):
 
 
 def _linked_payload(route_graph_data):
-    """Medium form linked to the fixture's minor stage and place."""
-    return _medium_payload(route_graph_data["minor_stage_id"], route_graph_data["place_id"])
+    """Medium form linked to the fixture's stage and place."""
+    return _medium_payload(route_graph_data["stage_id"], route_graph_data["place_id"])
 
 
 # ---------------------------------------------------------------------------
@@ -71,7 +71,7 @@ def test_get_media_error_returns_500(client, auth_header, route_graph_data, monk
 
 
 def test_add_medium_success(client, auth_header, route_graph_data):
-    """A medium linked to an own minor stage and place is created."""
+    """A medium linked to an own stage and place is created."""
     response = client.post(
         "/medium/add-medium",
         json=_linked_payload(route_graph_data),
@@ -85,8 +85,8 @@ def test_add_medium_success(client, auth_header, route_graph_data):
     assert created is not None
 
 
-def test_add_medium_minor_stage_not_found(client, auth_header, route_graph_data):
-    """Linking a new medium to an unknown minor stage returns 404."""
+def test_add_medium_stage_not_found(client, auth_header, route_graph_data):
+    """Linking a new medium to an unknown stage returns 404."""
     response = client.post(
         "/medium/add-medium",
         json=_medium_payload(999999, route_graph_data["place_id"]),
@@ -97,8 +97,8 @@ def test_add_medium_minor_stage_not_found(client, auth_header, route_graph_data)
 
 
 def test_add_medium_lookup_error_returns_400(client, auth_header, route_graph_data, monkeypatch):
-    """An unexpected error while loading the linked minor stage returns 400."""
-    monkeypatch.setattr(f"{ROUTES}.get_user_minor_stage", raise_error)
+    """An unexpected error while loading the linked stage returns 400."""
+    monkeypatch.setattr(f"{ROUTES}.get_user_stage", raise_error)
 
     response = client.post(
         "/medium/add-medium",
@@ -144,7 +144,7 @@ def test_update_medium_place_not_found(client, auth_header, route_graph_data):
     """Linking a medium to an unknown place returns 404."""
     response = client.post(
         f"/medium/update-medium/{route_graph_data['medium_id']}",
-        json=_medium_payload(route_graph_data["minor_stage_id"], 999999),
+        json=_medium_payload(route_graph_data["stage_id"], 999999),
         headers=auth_header(route_graph_data["user_id"]),
     )
 

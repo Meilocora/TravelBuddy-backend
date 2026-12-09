@@ -34,7 +34,7 @@ class Journey(BaseModel):
     countries: Mapped[str] = mapped_column(String, nullable=False)
 
     # Define relationships to children
-    major_stages: Mapped[list['MajorStage']] = relationship('MajorStage', back_populates='journey', cascade='all, delete-orphan')
+    stages: Mapped[list['Stage']] = relationship('Stage', back_populates='journey', cascade='all, delete-orphan', order_by='Stage.position')
     costs: Mapped['Costs'] = relationship('Costs', back_populates='journey', uselist=False, cascade='all, delete-orphan')
     
     # Foreign keys to the parent
@@ -93,60 +93,43 @@ class JourneysCustomCountriesLink(BaseModel):
     custom_country_id: Mapped[int] = mapped_column(Integer, ForeignKey('custom_countries.id'), primary_key=True)
 
 
-class MajorStage(BaseModel):
-    __tablename__ = 'major_stages'
+class Stage(BaseModel):
+    """
+    One stop of a journey, e.g. a city. Stages follow each other in the order
+    of ``position``; their dates are derived from that order and the journey's
+    start date. ``country`` is one of the journey's countries.
+    """
+    __tablename__ = 'stages'
     __table_args__ = {'extend_existing': True}
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    title: Mapped[str] = mapped_column(String, nullable=False)
+    title: Mapped[str] = mapped_column(String(50), nullable=False)
     scheduled_start_time: Mapped[datetime] = mapped_column(DateTime, nullable=True)
     scheduled_end_time: Mapped[datetime] = mapped_column(DateTime, nullable=True)
-    duration_days: Mapped[int] = mapped_column(Integer, nullable=False)     
-    additional_info: Mapped[str] = mapped_column(String, nullable=True)
-    country: Mapped[str] = mapped_column(String, nullable=False)
+    duration_days: Mapped[int] = mapped_column(Integer, nullable=False)
     position: Mapped[int] = mapped_column(Integer, nullable=False)
+    country: Mapped[str] = mapped_column(String, nullable=False)
 
     # Define relationships to children
-    costs: Mapped['Costs'] = relationship('Costs', back_populates='major_stage', cascade='all, delete-orphan')
-    transportations: Mapped['Transportation'] = relationship('Transportation', back_populates='major_stage', cascade='all, delete-orphan')
-    minor_stages: Mapped[list['MinorStage']] = relationship('MinorStage', back_populates='major_stage', cascade='all, delete-orphan')
+    costs: Mapped['Costs'] = relationship('Costs', back_populates='stage', uselist=False, cascade='all, delete-orphan')
+    # Arrivals at this stage, e.g. a flight into the country and a train to the city
+    transportations: Mapped[list['Transportation']] = relationship('Transportation', back_populates='stage', cascade='all, delete-orphan', order_by='Transportation.start_time')
+    accommodations: Mapped[list['Accommodation']] = relationship('Accommodation', back_populates='stage', cascade='all, delete-orphan')
+    activities: Mapped[list['Activity']] = relationship('Activity', back_populates='stage', cascade='all, delete-orphan')
+    media: Mapped[list['Medium']] = relationship('Medium', back_populates='stage')
+
+    places_to_visit: Mapped[list['PlaceToVisit']] = relationship(
+        'PlaceToVisit',
+        secondary='stages_places_to_visit',
+        back_populates='stages'
+    )
 
     # Foreign keys to the parent
     journey_id: Mapped[int] = mapped_column(Integer, ForeignKey('journeys.id', ondelete='CASCADE'), nullable=False)
 
     # Define the relationship to the parent
-    journey: Mapped['Journey'] = relationship('Journey', back_populates='major_stages')
+    journey: Mapped['Journey'] = relationship('Journey', back_populates='stages')
 
-class MinorStage(BaseModel):
-    __tablename__ = 'minor_stages'
-    __table_args__ = {'extend_existing': True}
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    title: Mapped[str] = mapped_column(String(40), nullable=False)
-    scheduled_start_time: Mapped[datetime] = mapped_column(DateTime, nullable=True)
-    scheduled_end_time: Mapped[datetime] = mapped_column(DateTime, nullable=True)
-    duration_days: Mapped[int] = mapped_column(Integer, nullable=False)
-    position: Mapped[int] = mapped_column(Integer, nullable=False)
-
-    # Define relationships to children
-    costs: Mapped['Costs'] = relationship('Costs', back_populates='minor_stage', cascade='all, delete-orphan')
-    transportations: Mapped['Transportation'] = relationship('Transportation', back_populates='minor_stage', cascade='all, delete-orphan')
-    accommodations: Mapped[list['Accommodation']] = relationship('Accommodation', back_populates='minor_stage', cascade='all, delete-orphan')
-    activities: Mapped[list['Activity']] = relationship('Activity', back_populates='minor_stage', cascade='all, delete-orphan')
-    media: Mapped[list['Medium']] = relationship('Medium', back_populates='minor_stage')
-   
-    places_to_visit: Mapped[list['PlaceToVisit']] = relationship(
-        'PlaceToVisit',
-        secondary='minor_stages_places_to_visit',
-        back_populates='minor_stages'
-    )
-     
-    # Foreign keys to the parent
-    major_stage_id: Mapped[int] = mapped_column(Integer, ForeignKey('major_stages.id', ondelete='CASCADE'), nullable=False)
-
-    # Define the relationship to the parent
-    major_stage: Mapped['MajorStage'] = relationship('MajorStage', back_populates='minor_stages')
-    
 
 class Costs(BaseModel):
     __tablename__ = 'costs'
@@ -159,13 +142,11 @@ class Costs(BaseModel):
 
     # Foreign keys to the parents
     journey_id: Mapped[int] = mapped_column(Integer, ForeignKey('journeys.id', ondelete='CASCADE'), nullable=True)
-    major_stage_id: Mapped[int] = mapped_column(Integer, ForeignKey('major_stages.id', ondelete='CASCADE'), nullable=True)
-    minor_stage_id: Mapped[int] = mapped_column(Integer, ForeignKey('minor_stages.id', ondelete='CASCADE'), nullable=True)
+    stage_id: Mapped[int] = mapped_column(Integer, ForeignKey('stages.id', ondelete='CASCADE'), nullable=True)
 
     # Define the relationships to the parents
     journey: Mapped['Journey'] = relationship('Journey', back_populates='costs')
-    major_stage: Mapped['MajorStage'] = relationship('MajorStage', back_populates='costs')
-    minor_stage: Mapped['MinorStage'] = relationship('MinorStage', back_populates='costs')
+    stage: Mapped['Stage'] = relationship('Stage', back_populates='costs')
     
     # Define relationships to children
     spendings: Mapped[list['Spendings']] = relationship('Spendings', back_populates='costs', cascade='all, delete-orphan')
@@ -206,12 +187,10 @@ class Transportation(BaseModel):
     link: Mapped[str] = mapped_column(String, nullable=True)
 
     # Foreign keys to the parents
-    major_stage_id: Mapped[int] = mapped_column(Integer, ForeignKey('major_stages.id', ondelete='CASCADE'), nullable=True)
-    minor_stage_id: Mapped[int] = mapped_column(Integer, ForeignKey('minor_stages.id', ondelete='CASCADE'), nullable=True)
+    stage_id: Mapped[int] = mapped_column(Integer, ForeignKey('stages.id', ondelete='CASCADE'), nullable=False)
 
     # Define the relationships to the parents
-    major_stage: Mapped['MajorStage'] = relationship('MajorStage', back_populates='transportations')
-    minor_stage: Mapped['MinorStage'] = relationship('MinorStage', back_populates='transportations')
+    stage: Mapped['Stage'] = relationship('Stage', back_populates='transportations')
 
 class Accommodation(BaseModel):
     __tablename__ = 'accommodations'
@@ -226,10 +205,10 @@ class Accommodation(BaseModel):
     link: Mapped[str] = mapped_column(String, nullable=True)
 
     # Foreign keys to the parents
-    minor_stage_id: Mapped[int] = mapped_column(Integer, ForeignKey('minor_stages.id', ondelete='CASCADE'), nullable=True)
+    stage_id: Mapped[int] = mapped_column(Integer, ForeignKey('stages.id', ondelete='CASCADE'), nullable=True)
 
     # Define the relationships to the parents
-    minor_stage: Mapped['MinorStage'] = relationship('MinorStage', back_populates='accommodations')
+    stage: Mapped['Stage'] = relationship('Stage', back_populates='accommodations')
 
 class Activity(BaseModel):
     __tablename__ = 'activities'
@@ -246,10 +225,10 @@ class Activity(BaseModel):
     link: Mapped[str] = mapped_column(String, nullable=True)
 
     # Foreign keys to the parents
-    minor_stage_id: Mapped[int] = mapped_column(Integer, ForeignKey('minor_stages.id', ondelete='CASCADE'), nullable=True)
+    stage_id: Mapped[int] = mapped_column(Integer, ForeignKey('stages.id', ondelete='CASCADE'), nullable=True)
 
     # Define the relationships to the parents
-    minor_stage: Mapped['MinorStage'] = relationship('MinorStage', back_populates='activities')
+    stage: Mapped['Stage'] = relationship('Stage', back_populates='activities')
 
 class PlaceToVisit(BaseModel):
     __tablename__ = 'places_to_visit'
@@ -272,20 +251,20 @@ class PlaceToVisit(BaseModel):
     user: Mapped['User'] = relationship('User', back_populates='places_to_visit')
     custom_country: Mapped['CustomCountry'] = relationship('CustomCountry', back_populates='places_to_visit')
     
-    minor_stages: Mapped[list['MinorStage']] = relationship(
-        'MinorStage',
-        secondary='minor_stages_places_to_visit',
+    stages: Mapped[list['Stage']] = relationship(
+        'Stage',
+        secondary='stages_places_to_visit',
         back_populates='places_to_visit'
     )
     
     # Define relationships to children
     media: Mapped[list['Medium']] = relationship('Medium',back_populates='place_to_visit')
     
-class MinorStagesPlacesToVisitLink(BaseModel):
-    __tablename__ = 'minor_stages_places_to_visit'
+class StagesPlacesToVisitLink(BaseModel):
+    __tablename__ = 'stages_places_to_visit'
     __table_args__ = {'extend_existing': True}
 
-    minor_stage_id: Mapped[int] = mapped_column(Integer, ForeignKey('minor_stages.id', ondelete='CASCADE'), primary_key=True)
+    stage_id: Mapped[int] = mapped_column(Integer, ForeignKey('stages.id', ondelete='CASCADE'), primary_key=True)
     place_to_visit_id: Mapped[int] = mapped_column(Integer, ForeignKey('places_to_visit.id', ondelete='CASCADE'), primary_key=True)
     
 class Medium(BaseModel):
@@ -307,12 +286,12 @@ class Medium(BaseModel):
 
     # Foreign keys to the parents
     user_id: Mapped[int] = mapped_column(Integer, ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
-    minor_stage_id: Mapped[int] = mapped_column(Integer, ForeignKey('minor_stages.id', ondelete='SET NULL'), nullable=True)
+    stage_id: Mapped[int] = mapped_column(Integer, ForeignKey('stages.id', ondelete='SET NULL'), nullable=True)
     place_to_visit_id: Mapped[int] = mapped_column(Integer, ForeignKey('places_to_visit.id', ondelete='SET NULL'), nullable=True)
 
     # Define the relationships to the parents
     user: Mapped['User'] = relationship('User', back_populates='media')
-    minor_stage: Mapped['MinorStage'] = relationship('MinorStage', back_populates='media')
+    stage: Mapped['Stage'] = relationship('Stage', back_populates='media')
     place_to_visit: Mapped['PlaceToVisit'] = relationship('PlaceToVisit', back_populates='media')
 
 class Currency(BaseModel):

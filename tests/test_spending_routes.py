@@ -1,7 +1,7 @@
 """
 Tests for the spending endpoints (``/spending``).
 
-Spendings are booked on the costs of a minor stage. Validation is stubbed
+Spendings are booked on the costs of a stage. Validation is stubbed
 where the test is about route behavior rather than validation rules.
 """
 
@@ -24,8 +24,8 @@ def _spending_payload(name="Taxi"):
     }
 
 
-def _update_url(minor_stage_id, spending_id):
-    return f"/spending/update-spending/{minor_stage_id}/{spending_id}"
+def _update_url(stage_id, spending_id):
+    return f"/spending/update-spending/{stage_id}/{spending_id}"
 
 
 # ---------------------------------------------------------------------------
@@ -45,7 +45,7 @@ def test_get_currencies_success(client, auth_header, route_graph_data):
 
 
 # ---------------------------------------------------------------------------
-# POST /spending/create-spending/<minor_stage_id>
+# POST /spending/create-spending/<stage_id>
 # ---------------------------------------------------------------------------
 
 
@@ -54,7 +54,7 @@ def test_create_spending_success(client, auth_header, route_graph_data, monkeypa
     monkeypatch.setattr(VALIDATE_SPENDING, stub_validation(True))
 
     response = client.post(
-        f"/spending/create-spending/{route_graph_data['minor_stage_id']}",
+        f"/spending/create-spending/{route_graph_data['stage_id']}",
         json=_spending_payload(),
         headers=auth_header(route_graph_data["user_id"]),
     )
@@ -69,7 +69,7 @@ def test_create_spending_validation_fail(client, auth_header, route_graph_data, 
     monkeypatch.setattr(VALIDATE_SPENDING, stub_validation(False))
 
     response = client.post(
-        f"/spending/create-spending/{route_graph_data['minor_stage_id']}",
+        f"/spending/create-spending/{route_graph_data['stage_id']}",
         json=_spending_payload(),
         headers=auth_header(route_graph_data["user_id"]),
     )
@@ -78,11 +78,11 @@ def test_create_spending_validation_fail(client, auth_header, route_graph_data, 
 
 
 def test_create_spending_lookup_error_returns_500(client, auth_header, route_graph_data, monkeypatch):
-    """An unexpected error while loading the minor stage is reported as 500."""
-    monkeypatch.setattr(f"{ROUTES}.get_user_minor_stage", raise_error)
+    """An unexpected error while loading the stage is reported as 500."""
+    monkeypatch.setattr(f"{ROUTES}.get_user_stage", raise_error)
 
     response = client.post(
-        f"/spending/create-spending/{route_graph_data['minor_stage_id']}",
+        f"/spending/create-spending/{route_graph_data['stage_id']}",
         json=_spending_payload(),
         headers=auth_header(route_graph_data["user_id"]),
     )
@@ -96,7 +96,7 @@ def test_create_spending_commit_error_returns_500(client, auth_header, route_gra
     monkeypatch.setattr(f"{ROUTES}.db.session.commit", raise_error)
 
     response = client.post(
-        f"/spending/create-spending/{route_graph_data['minor_stage_id']}",
+        f"/spending/create-spending/{route_graph_data['stage_id']}",
         json=_spending_payload(),
         headers=auth_header(route_graph_data["user_id"]),
     )
@@ -105,7 +105,7 @@ def test_create_spending_commit_error_returns_500(client, auth_header, route_gra
 
 
 # ---------------------------------------------------------------------------
-# POST /spending/update-spending/<minor_stage_id>/<spending_id>
+# POST /spending/update-spending/<stage_id>/<spending_id>
 # ---------------------------------------------------------------------------
 
 
@@ -115,7 +115,7 @@ def test_update_spending_success(client, auth_header, route_graph_data, monkeypa
     monkeypatch.setattr(f"{ROUTES}.calculate_journey_costs", lambda journey_costs: None)
 
     response = client.post(
-        _update_url(route_graph_data["minor_stage_id"], route_graph_data["spending_id"]),
+        _update_url(route_graph_data["stage_id"], route_graph_data["spending_id"]),
         json=_spending_payload("Updated Taxi"),
         headers=auth_header(route_graph_data["user_id"]),
     )
@@ -125,8 +125,8 @@ def test_update_spending_success(client, auth_header, route_graph_data, monkeypa
     assert db.session.get(Spendings, route_graph_data["spending_id"]).name == "Updated Taxi"
 
 
-def test_update_spending_through_unknown_minor_stage_returns_404(client, auth_header, route_graph_data):
-    """A spending can only be updated through the minor stage it belongs to."""
+def test_update_spending_through_unknown_stage_returns_404(client, auth_header, route_graph_data):
+    """A spending can only be updated through the stage it belongs to."""
     response = client.post(
         _update_url(999999, route_graph_data["spending_id"]),
         json=_spending_payload("Mismatch"),
@@ -142,7 +142,7 @@ def test_update_spending_commit_error_returns_500(client, auth_header, route_gra
     monkeypatch.setattr(f"{ROUTES}.db.session.commit", raise_error)
 
     response = client.post(
-        _update_url(route_graph_data["minor_stage_id"], route_graph_data["spending_id"]),
+        _update_url(route_graph_data["stage_id"], route_graph_data["spending_id"]),
         json=_spending_payload("Err update"),
         headers=auth_header(route_graph_data["user_id"]),
     )

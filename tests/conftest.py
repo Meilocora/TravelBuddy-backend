@@ -24,11 +24,10 @@ from app.models import (
     Currency,
     CustomCountry,
     Journey,
-    MajorStage,
     Medium,
-    MinorStage,
     PlaceToVisit,
     Spendings,
+    Stage,
     Transportation,
     User,
 )
@@ -178,9 +177,9 @@ def auth_header(app):
 def _create_owned_graph(suffix, country, place):
     """
     Creates a minimal resource tree for one user:
-    User -> Journey -> MajorStage -> MinorStage -> Activity, plus one Medium.
+    User -> Journey -> Stage -> Activity, plus one Medium.
 
-    The medium is intentionally not linked to the minor stage, so tests can
+    The medium is intentionally not linked to the stage, so tests can
     check whether linking it to a foreign stage is rejected.
     """
     duration_days = (END - START).days
@@ -205,28 +204,16 @@ def _create_owned_graph(suffix, country, place):
     db.session.add(journey)
     db.session.flush()
 
-    major_stage = MajorStage(
-        title=f"Major Stage {suffix.upper()}",
+    stage = Stage(
+        title=f"Stage {suffix.upper()}",
         scheduled_start_time=START,
         scheduled_end_time=None,
         duration_days=duration_days,
-        additional_info=None,
+        position=1,
         country=country,
-        position=0,
         journey_id=journey.id,
     )
-    db.session.add(major_stage)
-    db.session.flush()
-
-    minor_stage = MinorStage(
-        title=f"Minor Stage {suffix.upper()}",
-        scheduled_start_time=START,
-        scheduled_end_time=None,
-        duration_days=duration_days,
-        position=0,
-        major_stage_id=major_stage.id,
-    )
-    db.session.add(minor_stage)
+    db.session.add(stage)
     db.session.flush()
 
     activity = Activity(
@@ -238,7 +225,7 @@ def _create_owned_graph(suffix, country, place):
         latitude=None,
         longitude=None,
         link=None,
-        minor_stage_id=minor_stage.id,
+        stage_id=stage.id,
     )
     medium = Medium(
         medium_type="image",
@@ -260,8 +247,7 @@ def _create_owned_graph(suffix, country, place):
     return {
         f"user_{suffix}_id": user.id,
         f"journey_{suffix}_id": journey.id,
-        f"major_{suffix}_id": major_stage.id,
-        f"minor_{suffix}_id": minor_stage.id,
+        f"stage_{suffix}_id": stage.id,
         f"activity_{suffix}_id": activity.id,
         f"medium_{suffix}_id": medium.id,
     }
@@ -275,7 +261,7 @@ def ownership_data(app):
     Used by authorization tests: requests are issued as User A against
     resources of User B, which must be treated as non-existent.
 
-    Returns a dict of ids, e.g. ``user_a_id``, ``journey_b_id``, ``minor_a_id``.
+    Returns a dict of ids, e.g. ``user_a_id``, ``journey_b_id``, ``stage_a_id``.
     """
     data = {
         **_create_owned_graph("a", country="Germany", place="Munich"),
@@ -290,9 +276,9 @@ def route_graph_data(app):
     """
     A single user with a fully populated journey, used by the route tests.
 
-    Contains one of every resource type: journey, major stage and minor stage
-    (each with costs), custom country, place to visit, activity, spending,
-    major-stage transportation, medium and currency.
+    Contains one of every resource type: journey and stage (each with costs),
+    custom country, place to visit, activity, spending, transportation,
+    medium and currency.
 
     Returns a dict of the created ids.
     """
@@ -316,40 +302,27 @@ def route_graph_data(app):
     db.session.add(journey)
     db.session.flush()
 
-    major_stage = MajorStage(
-        title="Germany",
-        scheduled_start_time=START,
-        scheduled_end_time=END,
-        duration_days=9,
-        additional_info="",
-        country="Germany",
-        position=1,
-        journey_id=journey.id,
-    )
-    db.session.add(major_stage)
-    db.session.flush()
-
-    minor_stage = MinorStage(
+    stage = Stage(
         title="Berlin",
         scheduled_start_time=START,
-        scheduled_end_time=END,
+        scheduled_end_time=START + timedelta(days=2),
         duration_days=3,
         position=1,
-        major_stage_id=major_stage.id,
+        country="Germany",
+        journey_id=journey.id,
     )
-    db.session.add(minor_stage)
+    db.session.add(stage)
     db.session.flush()
 
-    minor_costs = Costs(
-        minor_stage_id=minor_stage.id,
+    stage_costs = Costs(
+        stage_id=stage.id,
         budget=700,
         spent_money=0,
         money_exceeded=False,
     )
     db.session.add_all([
         Costs(journey_id=journey.id, budget=5000, spent_money=0, money_exceeded=False),
-        Costs(major_stage_id=major_stage.id, budget=2000, spent_money=0, money_exceeded=False),
-        minor_costs,
+        stage_costs,
     ])
 
     custom_country = CustomCountry(
@@ -393,16 +366,16 @@ def route_graph_data(app):
         latitude=None,
         longitude=None,
         link="",
-        minor_stage_id=minor_stage.id,
+        stage_id=stage.id,
     )
     spending = Spendings(
         name="Lunch",
         amount=15,
         date=START,
         category="Dine out",
-        costs_id=minor_costs.id,
+        costs_id=stage_costs.id,
     )
-    transportation_major = Transportation(
+    transportation = Transportation(
         type="Train",
         start_time=START,
         arrival_time=START + timedelta(hours=2),
@@ -414,7 +387,7 @@ def route_graph_data(app):
         arrival_longitude=None,
         transportation_costs=100,
         link="",
-        major_stage_id=major_stage.id,
+        stage_id=stage.id,
     )
     medium = Medium(
         medium_type="image",
@@ -429,7 +402,7 @@ def route_graph_data(app):
         user_id=user.id,
         storage_type="local",
         asset_id="asset-1",
-        minor_stage_id=minor_stage.id,
+        stage_id=stage.id,
         place_to_visit_id=place.id,
     )
     currency = Currency(
@@ -439,19 +412,18 @@ def route_graph_data(app):
         conversion_rate=1.0,
         user_id=user.id,
     )
-    db.session.add_all([activity, spending, transportation_major, medium, currency])
+    db.session.add_all([activity, spending, transportation, medium, currency])
     db.session.commit()
 
     return {
         "user_id": user.id,
         "journey_id": journey.id,
-        "major_stage_id": major_stage.id,
-        "minor_stage_id": minor_stage.id,
+        "stage_id": stage.id,
         "custom_country_id": custom_country.id,
         "place_id": place.id,
         "activity_id": activity.id,
         "spending_id": spending.id,
         "medium_id": medium.id,
-        "transportation_major_id": transportation_major.id,
+        "transportation_id": transportation.id,
         "currency_id": currency.id,
     }
