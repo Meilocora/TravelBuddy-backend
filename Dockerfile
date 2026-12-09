@@ -18,8 +18,12 @@ COPY app/ ./app/
 # Copy individual Python files into the container
 COPY db.py server.py ./
 
+# Copy the database migrations
+COPY migrations/ ./migrations/
+
 # Expose the application port and define the default command to run the server
 EXPOSE 5001
 
-# Run the application using Gunicorn
-CMD ["gunicorn", "--bind", "0.0.0.0:5001", "server:create_app()"]
+# Bring the database schema up to date, then run the application using Gunicorn.
+# If the migration fails, the server does not start.
+CMD ["sh", "-c", "flask --app server:create_app db upgrade && exec gunicorn --bind 0.0.0.0:5001 'server:create_app()'"]
