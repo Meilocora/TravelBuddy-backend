@@ -31,7 +31,7 @@ flowchart LR
 
 The mobile client communicates with the backend through JSON-based REST endpoints. Authentication is handled with JWT access and refresh tokens.
 
-Creating, updating and deleting journeys, major stages and minor stages goes through a **service layer** (`app/services/`). Routes only parse the request, call a service and build the response. Services validate the data, check ownership and change the database, but never commit: the caller decides when a unit of work is complete. This allows several services to be combined into one transaction, e.g. to import a complete trip plan that is either created entirely or not at all.
+Creating, updating and deleting journeys and stages goes through a **service layer** (`app/services/`). Routes only parse the request, call a service and build the response. Services validate the data, check ownership and change the database, but never commit: the caller decides when a unit of work is complete. This allows several services to be combined into one transaction, e.g. to import a complete trip plan that is either created entirely or not at all.
 
 ---
 
@@ -56,7 +56,11 @@ Creating, updating and deleting journeys, major stages and minor stages goes thr
 
 ## Domain Model
 
-TravelBuddy uses a hierarchical relational model designed around complex multi-stage journeys.
+TravelBuddy uses a relational model designed around multi-stage journeys. A
+journey is a flat, ordered list of **stages** (e.g. the cities of a trip). Each
+stage belongs to one of the journey's countries; stages follow each other in
+the order of their `position`, and their dates are derived from that order and
+the journey's start date.
 
 ```mermaid
 erDiagram
@@ -68,28 +72,37 @@ erDiagram
 
     JOURNEY }o--o{ CUSTOM_COUNTRY : includes
 
-    JOURNEY ||--o{ MAJOR_STAGE : contains
-    MAJOR_STAGE ||--o{ MINOR_STAGE : contains
+    JOURNEY ||--o{ STAGE : contains
 
-    MAJOR_STAGE ||--o{ TRANSPORTATION : has
-    MINOR_STAGE ||--o{ TRANSPORTATION : has
-    MINOR_STAGE ||--o{ ACTIVITY : contains
-    MINOR_STAGE ||--o{ ACCOMMODATION : contains
+    STAGE ||--o{ TRANSPORTATION : "arrives by"
+    STAGE ||--o{ ACTIVITY : contains
+    STAGE ||--o{ ACCOMMODATION : contains
 
     CUSTOM_COUNTRY ||--o{ PLACE_TO_VISIT : contains
-    MINOR_STAGE }o--o{ PLACE_TO_VISIT : includes
+    STAGE }o--o{ PLACE_TO_VISIT : includes
 
     JOURNEY ||--o| COSTS : tracks
-    MAJOR_STAGE ||--o| COSTS : tracks
-    MINOR_STAGE ||--o| COSTS : tracks
+    STAGE ||--o| COSTS : tracks
 
     COSTS ||--o{ SPENDING : contains
 
-    MINOR_STAGE ||--o{ MEDIUM : groups
+    STAGE ||--o{ MEDIUM : groups
     PLACE_TO_VISIT ||--o{ MEDIUM : associates
 ```
 
-This structure allows costs, transportation, activities, accommodation, places and media to be associated with the appropriate level of a journey.
+- A stage can have **several transportations**: each is an arrival at the stage
+  (e.g. a flight into the country, then a train to the city), listed by
+  departure time.
+- **Costs:** every stage has a budget; all stage budgets together may not
+  exceed the journey's budget, and all stage durations together not its
+  duration. A stage's spent money is the sum of its transportations,
+  accommodation, activities and spendings; the journey's spent money is the
+  sum of its stages.
+- Removing a country from a journey deletes the stages in that country.
+
+The API of the stage model is described in [docs/api-stages.md](docs/api-stages.md).
+Until December 2026 journeys had two levels, major stages (one per country)
+and minor stages; migration `0002` converts existing data.
 
 ---
 
@@ -102,8 +115,7 @@ The API is separated into Flask blueprints based on domain responsibilities.
 | Authentication | `/auth`           |
 | Users          | `/user`           |
 | Journeys       | `/journey`        |
-| Major Stages   | `/major_stage`    |
-| Minor Stages   | `/minor_stage`    |
+| Stages         | `/stage`          |
 | Countries      | `/country`        |
 | Places         | `/place-to-visit` |
 | Transportation | `/transportation` |
@@ -133,11 +145,10 @@ This includes both directly owned resources and nested resources such as:
 ```text
 User
 └── Journey
-    └── MajorStage
-        └── MinorStage
-            ├── Activity
-            ├── Accommodation
-            └── Transportation
+    └── Stage
+        ├── Activity
+        ├── Accommodation
+        └── Transportation
 ```
 
 Related-resource validation also prevents a user from linking one of their own resources to an object owned by another account.
@@ -145,7 +156,7 @@ Related-resource validation also prevents a user from linking one of their own r
 Ownership validation covers, among others:
 
 - journeys
-- major and minor stages
+- stages
 - activities
 - transportation
 - places and custom countries
@@ -179,7 +190,7 @@ Foreign keys are enforced (`PRAGMA foreign_keys=ON`), as in PostgreSQL, so
 | `tests/test_<resource>_routes.py`    | Endpoint tests per blueprint, grouped by endpoint          |
 | `tests/test_services.py`             | Transaction behavior and errors of the service layer       |
 | `tests/test_database_setup.py`       | Guards that the test database enforces foreign keys        |
-| `tests/test_migrations.py`           | Migrations build the same schema as the models             |
+| `tests/test_migrations.py`           | Migrations match the models; `0002` converts old data      |
 | `tests/test_resource_access.py`      | Unit tests for the ownership-aware lookup helpers          |
 | `tests/test_authorization.py`        | Ownership checks for delete endpoints                      |
 | `tests/test_security_regressions.py` | Regression tests for cross-account access                  |
@@ -273,6 +284,9 @@ TravelBuddy-backend/
 ├── .github/
 │   └── workflows/tests.yml       # Ruff + pytest CI
 ├── .env.example
+├── docs/
+│   └── api-stages.md             # API contract of the stage model (for the frontend)
+│
 ├── migrations/
 │   ├── versions/                 # One script per schema change (Alembic revisions)
 │   └── env.py                    # Alembic setup, uses the app's database connection
@@ -497,7 +511,7 @@ Design principles:
 
 #### Data sources
 
-- [ ] Next-day schedule from existing journey data (minor stage, accommodation, transportation, activities)
+- [ ] Next-day schedule from existing journey data (stage, accommodation, transportation, activities)
 - [ ] Weather integration (e.g. Open-Meteo)
 - [ ] Places integration for restaurants and sights (Google Places, Foursquare or OpenStreetMap); check pricing and caching terms
 - [ ] News integration for destination and home country (e.g. RSS feeds); check licensing terms
@@ -521,7 +535,7 @@ Design principles:
 
 ### Planned: Trip Planning Agent
 
-A chat agent that plans a trip together with the user: it asks about preferences, researches the web for routes, accommodations and sights, and builds a complete journey with major stages, minor stages, accommodations, activities, transportation and places to visit.
+A chat agent that plans a trip together with the user: it asks about preferences, researches the web for routes, accommodations and sights, and builds a complete journey with stages, accommodations, activities, transportation and places to visit.
 
 Design principles:
 
@@ -532,13 +546,14 @@ Design principles:
 
 #### Foundation
 
-- [x] Service layer for journeys, major stages and minor stages that routes and the draft import share (no commit inside services)
-- [x] Enforce unique minor stage titles on create (previously only checked on update)
+- [x] Service layer for journeys and stages that routes and the draft import share (no commit inside services)
+- [x] Enforce unique stage titles on create (previously only checked on update)
+- [x] Replace major and minor stages with one level of stages
 - [ ] Adapter from the draft schema to the validators' form format
 
 #### Draft & import
 
-- [ ] Trip draft schema (Pydantic) mirroring journey → major stages → minor stages → accommodation, activities, transportation, places to visit, with source URLs
+- [ ] Trip draft schema (Pydantic) mirroring journey → stages → accommodation, activities, transportation, places to visit, with source URLs
 - [ ] `trip_drafts` table (user, chat session, plan as JSON, status)
 - [ ] Endpoint to import a confirmed draft in one transaction, testable with hand-written drafts before any LLM is involved
 

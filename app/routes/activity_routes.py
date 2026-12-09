@@ -1,9 +1,9 @@
 from flask import Blueprint, current_app, jsonify, request
 
-from app.models import Activity, Costs, Journey, MajorStage, MinorStage
+from app.models import Activity, Costs, Journey, Stage
 from app.routes.resource_access import (
     get_user_activity,
-    get_user_minor_stage,
+    get_user_stage,
 )
 from app.routes.route_protection import token_required
 from app.routes.util import calculate_journey_costs
@@ -12,22 +12,21 @@ from db import db
 
 activity_bp = Blueprint('activity', __name__)
 
-@activity_bp.route('/create-activity/<int:minorStageId>', methods=['POST'])
+@activity_bp.route('/create-activity/<int:stageId>', methods=['POST'])
 @token_required 
-def create_activity(current_user, minorStageId):
+def create_activity(current_user, stageId):
     try:
         activity = request.get_json()
                 
-        minor_stage = get_user_minor_stage(
+        stage = get_user_stage(
             current_user,
-            minorStageId
+            stageId
         )
 
-        if minor_stage is None:
-            return jsonify({'error': 'Minor stage not found'}), 404
+        if stage is None:
+            return jsonify({'error': 'Stage not found'}), 404
         
-        major_stage = db.get_or_404(MajorStage, minor_stage.major_stage_id)
-        journey = db.get_or_404(Journey, major_stage.journey_id)
+        journey = db.get_or_404(Journey, stage.journey_id)
         journey_costs = db.session.execute(db.select(Costs).filter_by(journey_id=journey.id)).scalars().first()
          
     except Exception:
@@ -49,7 +48,7 @@ def create_activity(current_user, minorStageId):
             longitude = activity.get('longitude', {}).get('value', None),
             link=activity['link']['value'],
             booked=activity['booked']['value'],
-            minor_stage_id=minorStageId
+            stage_id=stageId
         )
         db.session.add(new_activity)
         
@@ -78,14 +77,14 @@ def create_activity(current_user, minorStageId):
         }), 500
     
     
-@activity_bp.route('/update-activity/<int:minorStageId>/<int:activityId>', methods=['POST'])
+@activity_bp.route('/update-activity/<int:stageId>/<int:activityId>', methods=['POST'])
 @token_required 
-def update_activity(current_user, minorStageId, activityId):
+def update_activity(current_user, stageId, activityId):
     try:
         old_activity = get_user_activity(
             current_user,
             activityId,
-            minor_stage_id=minorStageId,
+            stage_id=stageId,
         )
 
         if old_activity is None:
@@ -94,9 +93,8 @@ def update_activity(current_user, minorStageId, activityId):
             }), 404
             
         new_activity = request.get_json()
-        minor_stage = db.get_or_404(MinorStage, old_activity.minor_stage_id)
-        major_stage = db.get_or_404(MajorStage, minor_stage.major_stage_id)
-        journey = db.get_or_404(Journey, major_stage.journey_id)
+        stage = db.get_or_404(Stage, old_activity.stage_id)
+        journey = db.get_or_404(Journey, stage.journey_id)
         journey_costs = db.session.execute(db.select(Costs).filter_by(journey_id=journey.id)).scalars().first()
          
     except Exception:
@@ -157,9 +155,8 @@ def delete_activity(current_user, activityId):
     if activity is None:
         return jsonify({'error': 'Activity not found'}), 404
 
-    minor_stage = db.get_or_404(MinorStage, activity.minor_stage_id)
-    major_stage = db.get_or_404(MajorStage, minor_stage.major_stage_id)
-    journey = db.session.execute(db.select(Journey).join(MajorStage).filter(MajorStage.id == major_stage.id)).scalars().first()
+    stage = db.get_or_404(Stage, activity.stage_id)
+    journey = db.get_or_404(Journey, stage.journey_id)
     journey_costs = db.session.execute(db.select(Costs).filter_by(journey_id=journey.id)).scalars().first()
     try:        
         db.session.execute(db.delete(Activity).where(Activity.id == activityId))

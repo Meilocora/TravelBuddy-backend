@@ -7,11 +7,11 @@ from app.models import (
     CustomCountry,
     Journey,
     JourneysCustomCountriesLink,
-    MajorStage,
+    Stage,
 )
-from app.routes.db_util import recalculate_major_stage_dates
+from app.routes.db_util import recalculate_stage_dates
 from app.routes.resource_access import get_user_journey
-from app.routes.util import get_users_stages_titles, parseDate
+from app.routes.util import calculate_journey_costs, get_users_stages_titles, parseDate
 from app.services.errors import NotFoundError, ValidationFailed
 from app.validation.journey_validation import JourneyValidation
 from db import db
@@ -77,8 +77,8 @@ def update_journey(user_id, journey_id, data):
     """
     Validates ``data`` and updates the journey.
 
-    Major stages in countries that were removed from the journey are deleted,
-    the country links are updated and the dates of all stages are recalculated.
+    Stages in countries that were removed from the journey are deleted, the
+    country links are updated and the dates of all stages are recalculated.
     Returns the updated journey. Raises ``NotFoundError`` or ``ValidationFailed``.
     """
     journey = get_user_journey(user_id, journey_id)
@@ -88,39 +88,38 @@ def update_journey(user_id, journey_id, data):
     other_journeys = db.session.execute(
         db.select(Journey).filter(Journey.id != journey_id, Journey.user_id == user_id)
     ).scalars().all()
-    major_stages = db.session.execute(
-        db.select(MajorStage).filter_by(journey_id=journey_id)
+    stages = db.session.execute(
+        db.select(Stage).filter_by(journey_id=journey_id)
     ).scalars().all()
     assigned_titles = get_users_stages_titles(user_id)
 
     form_values, is_valid = JourneyValidation.validate_journey_update(
-        data, other_journeys, major_stages, assigned_titles, journey
+        data, other_journeys, stages, assigned_titles, journey
     )
     if not is_valid:
         raise ValidationFailed(form_values)
 
     duration_days = int(data['duration_days']['value'])
-    money_exceeded = float(form_values['budget']['value']) < float(form_values['spent_money']['value'])
 
-    # Remove major stages and country links of countries that are no longer part of the journey
+    # Remove stages and country links of countries that are no longer part of the journey
     current_countries = set(data['countries']['value'].split(', '))
     former_countries = set(journey.countries.split(', '))
 
     removed_countries = former_countries - current_countries
 
     # Deleted through the session (not a bulk DELETE) so the ORM cascades remove
-    # minor stages, costs, accommodations etc. even if the database does not
+    # costs, accommodations, transportations etc. even if the database does not
     # enforce foreign keys (SQLite).
-    remaining_major_stages = []
-    for major_stage in sorted(major_stages, key=lambda stage: stage.position):
-        if major_stage.country in removed_countries:
-            db.session.delete(major_stage)
+    remaining_stages = []
+    for stage in sorted(stages, key=lambda stage: stage.position):
+        if stage.country in removed_countries:
+            db.session.delete(stage)
         else:
-            remaining_major_stages.append(major_stage)
+            remaining_stages.append(stage)
 
     # Close the gaps the deleted stages leave, so positions stay 1..n
-    for position, major_stage in enumerate(remaining_major_stages, start=1):
-        major_stage.position = position
+    for position, stage in enumerate(remaining_stages, start=1):
+        stage.position = position
 
     for removed_country in removed_countries:
         # A link only exists if the user has the country as custom country
@@ -149,13 +148,13 @@ def update_journey(user_id, journey_id, data):
     journey.countries = data['countries']['value']
     db.session.flush()
 
-    recalculate_major_stage_dates(journey)
+    recalculate_stage_dates(journey)
 
-    db.session.execute(db.update(Costs).where(Costs.journey_id == journey_id).values(
-        budget=data['budget']['value'],
-        spent_money=data['spent_money']['value'],
-        money_exceeded=money_exceeded,
-    ))
+    # The journey's spent money is the sum of its stages' spent money, which
+    # changes when stages of removed countries were deleted.
+    journey_costs = db.session.execute(db.select(Costs).filter_by(journey_id=journey_id)).scalars().first()
+    journey_costs.budget = data['budget']['value']
+    calculate_journey_costs(journey_costs)
     db.session.flush()
     return journey
 

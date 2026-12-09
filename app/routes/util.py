@@ -12,9 +12,8 @@ from app.models import (
     Costs,
     Currency,
     Journey,
-    MajorStage,
-    MinorStage,
     Spendings,
+    Stage,
     Transportation,
 )
 from db import db
@@ -36,65 +35,48 @@ def formatDateTimeToString(dateTime: datetime):
     return datetime.strftime(dateTime, '%d.%m.%Y %H:%M')
 
 
-def calculate_minor_stage_costs(minor_stage_costs):
+def calculate_stage_costs(stage_costs):
+    """
+    Sets ``spent_money`` of a stage's costs to everything booked on the stage:
+    transportations, accommodation, activities and spendings.
+    """
+    stage_id = stage_costs.stage_id
     spent_money = 0
-    
-    transportation = db.session.execute(db.select(Transportation).filter_by(minor_stage_id=minor_stage_costs.minor_stage_id)).scalars().first()
-    if transportation:
+
+    transportations = db.session.execute(db.select(Transportation).filter_by(stage_id=stage_id)).scalars().all()
+    for transportation in transportations:
         spent_money += transportation.transportation_costs
-    
-    accommodation = db.session.execute(db.select(Accommodation).filter_by(minor_stage_id=minor_stage_costs.minor_stage_id)).scalars().first()
+
+    accommodation = db.session.execute(db.select(Accommodation).filter_by(stage_id=stage_id)).scalars().first()
     if accommodation:
         spent_money += accommodation.costs
-    
-    activities = db.session.execute(db.select(Activity).filter_by(minor_stage_id=minor_stage_costs.minor_stage_id)).scalars().all()
+
+    activities = db.session.execute(db.select(Activity).filter_by(stage_id=stage_id)).scalars().all()
     for activity in activities:
         spent_money += activity.costs
-    
-    spendings = db.session.execute(db.select(Spendings).filter_by(costs_id=minor_stage_costs.id)).scalars().all()
+
+    spendings = db.session.execute(db.select(Spendings).filter_by(costs_id=stage_costs.id)).scalars().all()
     for spending in spendings:
         spent_money += spending.amount
-  
-    minor_stage_costs.spent_money = spent_money
-    minor_stage_costs.money_exceeded = minor_stage_costs.spent_money > minor_stage_costs.budget
-    return minor_stage_costs
 
-def calculate_major_stage_costs(major_stage_costs):
-    spent_money = 0
-    
-    transportation = db.session.execute(db.select(Transportation).filter_by(major_stage_id=major_stage_costs.major_stage_id)).scalars().first()
-    if transportation:
-        spent_money += transportation.transportation_costs
-    
-    spendings = db.session.execute(db.select(Spendings).filter_by(costs_id=major_stage_costs.id)).scalars().all()
-    for spending in spendings:      
-        spent_money += spending.amount
-       
-    minor_stages = db.session.execute(db.select(MinorStage).filter_by(major_stage_id=major_stage_costs.major_stage_id)).scalars().all()
-    for minor_stage in minor_stages:
-        minor_stage_costs = db.session.execute(db.select(Costs).filter_by(minor_stage_id=minor_stage.id)).scalars().first()
-        updated_minor_stage_costs = calculate_minor_stage_costs(minor_stage_costs)
-        if isinstance(updated_minor_stage_costs, Costs):
-            spent_money += updated_minor_stage_costs.spent_money
-  
-    major_stage_costs.spent_money = spent_money
-    major_stage_costs.money_exceeded = major_stage_costs.spent_money > major_stage_costs.budget
-    return major_stage_costs
-    
+    stage_costs.spent_money = spent_money
+    stage_costs.money_exceeded = stage_costs.spent_money > stage_costs.budget
+    return stage_costs
+
 
 def calculate_journey_costs(journey_costs):
+    """Recalculates the costs of every stage and sets the journey's ``spent_money`` to their sum."""
     spent_money = 0
-    
-    major_stages = db.session.execute(db.select(MajorStage).filter_by(journey_id=journey_costs.journey_id)).scalars().all()
-    for major_stage in major_stages:
-        major_stage_costs = db.session.execute(db.select(Costs).filter_by(major_stage_id=major_stage.id)).scalars().first()
-        updated_major_stage_cost = calculate_major_stage_costs(major_stage_costs)   
-        if isinstance(updated_major_stage_cost, Costs):     
-            spent_money += updated_major_stage_cost.spent_money
-  
+    stages = db.session.execute(db.select(Stage).filter_by(journey_id=journey_costs.journey_id)).scalars().all()
+    for stage in stages:
+        stage_costs = db.session.execute(db.select(Costs).filter_by(stage_id=stage.id)).scalars().first()
+        if stage_costs is not None:
+            spent_money += calculate_stage_costs(stage_costs).spent_money
+
     journey_costs.spent_money = spent_money
     journey_costs.money_exceeded = journey_costs.spent_money > journey_costs.budget
     return
+
 
 tf = TimezoneFinder()
 
@@ -223,16 +205,13 @@ def safe_countryinfo_attr(obj, attr, join=False):
 
 
 def get_users_stages_titles(current_user):
+    """Names of all journeys and titles of all stages of the user; a new title must not repeat one."""
     assigned_titles = []
-    
+
     journeys = db.session.execute(db.select(Journey).filter_by(user_id=current_user)).scalars().all()
     for journey in journeys:
         assigned_titles.append(journey.name)
-        major_stages = db.session.execute(db.select(MajorStage).filter_by(journey_id=journey.id)).scalars().all()
-        for major_stage in major_stages:
-            assigned_titles.append(major_stage.title)
-            minor_stages = db.session.execute(db.select(MinorStage).filter_by(major_stage_id=major_stage.id)).scalars().all()
-            for minor_stage in minor_stages:
-                assigned_titles.append(minor_stage.title)
+        stages = db.session.execute(db.select(Stage).filter_by(journey_id=journey.id)).scalars().all()
+        assigned_titles.extend(stage.title for stage in stages)
 
     return assigned_titles

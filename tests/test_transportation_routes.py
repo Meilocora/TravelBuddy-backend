@@ -1,80 +1,27 @@
 """
 Tests for the transportation endpoints (``/transportation``).
 
-Transportation can be attached to a major stage or to a minor stage. Both
-variants expose identical endpoints, so every test runs once per stage level
-via the parametrized ``stage`` fixture:
+A transportation is an arrival at a stage. A stage can have several, e.g. a
+flight into the country followed by a train to the city; they are returned
+sorted by departure time.
 
-    /transportation/create-<level>-stage-transportation/<stage_id>
-    /transportation/update-<level>-stage-transportation/<stage_id>/<transportation_id>
-    /transportation/delete-<level>-stage-transportation/<stage_id>
+    /transportation/create-transportation/<stage_id>
+    /transportation/update-transportation/<stage_id>/<transportation_id>
+    /transportation/delete-transportation/<transportation_id>
 """
 
-from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 from helpers import field, raise_error, stub_validation
 
-from app.models import Transportation
+from app.models import Costs, Transportation
 from db import db
 
 ROUTES = "app.routes.transportation_routes"
+# Departures may not lie in the past
+DEPARTURE = datetime.now().replace(second=0, microsecond=0) + timedelta(days=30)
 VALIDATE_TRANSPORTATION = f"{ROUTES}.TransportationValidation.validate_transportation"
-
-
-@dataclass
-class StageUnderTest:
-    """A stage level together with the ids of a stage and its transportation."""
-
-    level: str
-    stage_id: int
-    transportation_id: int
-
-    def create_url(self, stage_id=None):
-        return f"/transportation/create-{self.level}-stage-transportation/{stage_id or self.stage_id}"
-
-    def update_url(self, stage_id=None, transportation_id=None):
-        return (
-            f"/transportation/update-{self.level}-stage-transportation/"
-            f"{stage_id or self.stage_id}/{transportation_id or self.transportation_id}"
-        )
-
-    def delete_url(self, stage_id=None):
-        return f"/transportation/delete-{self.level}-stage-transportation/{stage_id or self.stage_id}"
-
-
-@pytest.fixture(params=["major", "minor"])
-def stage(request, route_graph_data):
-    """
-    Provides the major stage or the minor stage of ``route_graph_data`` with
-    an existing transportation. The major stage already has one from the
-    fixture; for the minor stage one is created here.
-    """
-    if request.param == "major":
-        return StageUnderTest(
-            "major",
-            route_graph_data["major_stage_id"],
-            route_graph_data["transportation_major_id"],
-        )
-
-    transportation = Transportation(
-        type="Train",
-        start_time=datetime(2026, 9, 1, 10, 0),
-        arrival_time=datetime(2026, 9, 1, 12, 0),
-        place_of_departure="A",
-        departure_latitude=None,
-        departure_longitude=None,
-        place_of_arrival="B",
-        arrival_latitude=None,
-        arrival_longitude=None,
-        transportation_costs=40,
-        link="",
-        minor_stage_id=route_graph_data["minor_stage_id"],
-    )
-    db.session.add(transportation)
-    db.session.commit()
-    return StageUnderTest("minor", route_graph_data["minor_stage_id"], transportation.id)
 
 
 @pytest.fixture()
@@ -83,21 +30,30 @@ def headers(auth_header, route_graph_data):
     return auth_header(route_graph_data["user_id"])
 
 
-def _transport_payload():
-    """Builds a complete transportation form as sent by the frontend."""
+def _format(moment):
+    return moment.strftime("%d.%m.%Y %H:%M")
+
+
+def _transport_payload(start=DEPARTURE, costs=50):
+    """Builds a complete transportation form (2-hour trip) as sent by the frontend."""
     return {
         "type": field("Train"),
-        "start_time": field("01.09.2026 10:00"),
-        "arrival_time": field("01.09.2026 12:00"),
-        "place_of_departure": field("A"),
-        "departure_latitude": field(None),
-        "departure_longitude": field(None),
-        "place_of_arrival": field("B"),
-        "arrival_latitude": field(None),
-        "arrival_longitude": field(None),
-        "transportation_costs": field(50),
+        "start_time": field(_format(start)),
+        "arrival_time": field(_format(start + timedelta(hours=2))),
+        "place_of_departure": field("Hamburg"),
+        "departure_latitude": field(53.55),
+        "departure_longitude": field(9.99),
+        "place_of_arrival": field("Berlin"),
+        "arrival_latitude": field(52.52),
+        "arrival_longitude": field(13.40),
+        "transportation_costs": field(costs),
         "link": field(""),
     }
+
+
+def _stage_costs(stage_id):
+    db.session.expire_all()
+    return db.session.execute(db.select(Costs).filter_by(stage_id=stage_id)).scalar_one()
 
 
 # ---------------------------------------------------------------------------
@@ -105,37 +61,74 @@ def _transport_payload():
 # ---------------------------------------------------------------------------
 
 
-def test_create_transportation_success(client, headers, stage, monkeypatch):
-    """A valid transportation is created for the stage."""
-    monkeypatch.setattr(VALIDATE_TRANSPORTATION, stub_validation(True))
+def test_create_transportation_success(client, headers, route_graph_data):
+    """A valid transportation is created for the stage and counted in its spent money."""
+    stage_id = route_graph_data["stage_id"]
 
-    response = client.post(stage.create_url(), json=_transport_payload(), headers=headers)
+    response = client.post(
+        f"/transportation/create-transportation/{stage_id}", json=_transport_payload(), headers=headers
+    )
 
     assert response.status_code == 201
+    body = response.get_json()
+    assert body["transportation"]["transportation_costs"] == 50
+    assert body["backendJourneyId"] == route_graph_data["journey_id"]
+    # Existing train (100) + new one (50) + activity (20) + spending (15)
+    assert _stage_costs(stage_id).spent_money == 185
 
 
-def test_create_transportation_stage_not_found(client, headers, stage):
+def test_stage_can_have_several_transportations_sorted_by_departure(client, headers, route_graph_data):
+    """Further arrivals are added, not replacing the first; get-stages-data lists them by departure."""
+    stage_id = route_graph_data["stage_id"]
+    created_ids = []
+    # Created in reverse order: the later departure first
+    for start in (DEPARTURE + timedelta(days=1), DEPARTURE):
+        response = client.post(
+            f"/transportation/create-transportation/{stage_id}",
+            json=_transport_payload(start=start),
+            headers=headers,
+        )
+        assert response.status_code == 201
+        created_ids.append(response.get_json()["transportation"]["id"])
+    later_id, earlier_id = created_ids
+
+    stages = client.get("/journey/get-stages-data", headers=headers).get_json()["journeys"][0]["stages"]
+    transportation_ids = [transportation["id"] for transportation in stages[0]["transportations"]]
+    # The fixture's transportation departs at the journey start, before both
+    assert transportation_ids == [route_graph_data["transportation_id"], earlier_id, later_id]
+
+
+def test_create_transportation_stage_not_found(client, headers):
     """Creating a transportation for an unknown stage returns 404."""
-    response = client.post(stage.create_url(999999), json=_transport_payload(), headers=headers)
+    response = client.post("/transportation/create-transportation/999999", json=_transport_payload(), headers=headers)
 
     assert response.status_code == 404
 
 
-def test_create_transportation_validation_fail(client, headers, stage, monkeypatch):
+def test_create_transportation_validation_fail(client, headers, route_graph_data, monkeypatch):
     """Invalid form values are rejected with 400."""
     monkeypatch.setattr(VALIDATE_TRANSPORTATION, stub_validation(False))
 
-    response = client.post(stage.create_url(), json=_transport_payload(), headers=headers)
+    response = client.post(
+        f"/transportation/create-transportation/{route_graph_data['stage_id']}",
+        json=_transport_payload(),
+        headers=headers,
+    )
 
     assert response.status_code == 400
+    assert "transportationFormValues" in response.get_json()
 
 
-def test_create_transportation_commit_error_returns_500(client, headers, stage, monkeypatch):
+def test_create_transportation_commit_error_returns_500(client, headers, route_graph_data, monkeypatch):
     """A failing database commit is reported as 500."""
     monkeypatch.setattr(VALIDATE_TRANSPORTATION, stub_validation(True))
     monkeypatch.setattr(f"{ROUTES}.db.session.commit", raise_error)
 
-    response = client.post(stage.create_url(), json=_transport_payload(), headers=headers)
+    response = client.post(
+        f"/transportation/create-transportation/{route_graph_data['stage_id']}",
+        json=_transport_payload(),
+        headers=headers,
+    )
 
     assert response.status_code == 500
 
@@ -145,25 +138,29 @@ def test_create_transportation_commit_error_returns_500(client, headers, stage, 
 # ---------------------------------------------------------------------------
 
 
-def test_update_transportation_success(client, headers, stage, monkeypatch):
-    """
-    A valid update is applied to the stage's transportation.
+def test_update_transportation_success(client, headers, route_graph_data):
+    """A valid update is applied and the stage's spent money follows the new price."""
+    stage_id = route_graph_data["stage_id"]
+    transportation_id = route_graph_data["transportation_id"]
 
-    Note: the update endpoints answer with 201 (not 200) on success.
-    """
-    monkeypatch.setattr(VALIDATE_TRANSPORTATION, stub_validation(True))
+    response = client.post(
+        f"/transportation/update-transportation/{stage_id}/{transportation_id}",
+        json=_transport_payload(costs=60),
+        headers=headers,
+    )
 
-    response = client.post(stage.update_url(), json=_transport_payload(), headers=headers)
-
-    assert response.status_code == 201
+    assert response.status_code == 200
+    assert response.get_json()["transportation"]["transportation_costs"] == 60
     db.session.expire_all()
-    assert db.session.get(Transportation, stage.transportation_id).transportation_costs == 50
+    assert db.session.get(Transportation, transportation_id).transportation_costs == 60
+    # Train (60) + activity (20) + spending (15)
+    assert _stage_costs(stage_id).spent_money == 95
 
 
-def test_update_transportation_not_found(client, headers, stage):
+def test_update_transportation_not_found(client, headers, route_graph_data):
     """Updating an unknown transportation returns 404."""
     response = client.post(
-        stage.update_url(transportation_id=999999),
+        f"/transportation/update-transportation/{route_graph_data['stage_id']}/999999",
         json=_transport_payload(),
         headers=headers,
     )
@@ -171,10 +168,10 @@ def test_update_transportation_not_found(client, headers, stage):
     assert response.status_code == 404
 
 
-def test_update_transportation_stage_not_found(client, headers, stage):
-    """Updating through an unknown stage returns 404."""
+def test_update_transportation_of_other_stage_returns_404(client, headers, route_graph_data):
+    """The transportation must belong to the stage in the URL."""
     response = client.post(
-        stage.update_url(stage_id=999999, transportation_id=999999),
+        f"/transportation/update-transportation/999999/{route_graph_data['transportation_id']}",
         json=_transport_payload(),
         headers=headers,
     )
@@ -182,21 +179,29 @@ def test_update_transportation_stage_not_found(client, headers, stage):
     assert response.status_code == 404
 
 
-def test_update_transportation_validation_fail(client, headers, stage, monkeypatch):
+def test_update_transportation_validation_fail(client, headers, route_graph_data, monkeypatch):
     """Invalid form values are rejected with 400."""
     monkeypatch.setattr(VALIDATE_TRANSPORTATION, stub_validation(False))
 
-    response = client.post(stage.update_url(), json=_transport_payload(), headers=headers)
+    response = client.post(
+        f"/transportation/update-transportation/{route_graph_data['stage_id']}/{route_graph_data['transportation_id']}",
+        json=_transport_payload(),
+        headers=headers,
+    )
 
     assert response.status_code == 400
 
 
-def test_update_transportation_commit_error_returns_500(client, headers, stage, monkeypatch):
+def test_update_transportation_commit_error_returns_500(client, headers, route_graph_data, monkeypatch):
     """A failing database commit is reported as 500."""
     monkeypatch.setattr(VALIDATE_TRANSPORTATION, stub_validation(True))
     monkeypatch.setattr(f"{ROUTES}.db.session.commit", raise_error)
 
-    response = client.post(stage.update_url(), json=_transport_payload(), headers=headers)
+    response = client.post(
+        f"/transportation/update-transportation/{route_graph_data['stage_id']}/{route_graph_data['transportation_id']}",
+        json=_transport_payload(),
+        headers=headers,
+    )
 
     assert response.status_code == 500
 
@@ -206,26 +211,44 @@ def test_update_transportation_commit_error_returns_500(client, headers, stage, 
 # ---------------------------------------------------------------------------
 
 
-def test_delete_transportation_success(client, headers, stage):
-    """Deleting removes the stage's transportation."""
-    response = client.delete(stage.delete_url(), headers=headers)
+def test_delete_transportation_success(client, headers, route_graph_data):
+    """Deleting removes only this transportation and updates the spent money."""
+    transportation_id = route_graph_data["transportation_id"]
+
+    response = client.delete(f"/transportation/delete-transportation/{transportation_id}", headers=headers)
 
     assert response.status_code == 200
+    assert response.get_json()["backendJourneyId"] == route_graph_data["journey_id"]
     db.session.expire_all()
-    assert db.session.get(Transportation, stage.transportation_id) is None
+    assert db.session.get(Transportation, transportation_id) is None
+    # Activity (20) + spending (15)
+    assert _stage_costs(route_graph_data["stage_id"]).spent_money == 35
 
 
-def test_delete_transportation_stage_not_found(client, headers, stage):
-    """Deleting the transportation of an unknown stage returns 404."""
-    response = client.delete(stage.delete_url(999999), headers=headers)
+def test_delete_transportation_not_found(client, headers):
+    """Deleting an unknown transportation returns 404."""
+    response = client.delete("/transportation/delete-transportation/999999", headers=headers)
 
     assert response.status_code == 404
 
 
-def test_delete_transportation_commit_error_returns_500(client, headers, stage, monkeypatch):
+def test_delete_foreign_transportation_returns_404(client, auth_header, route_graph_data, ownership_data):
+    """Another user's transportation is treated as non-existent."""
+    response = client.delete(
+        f"/transportation/delete-transportation/{route_graph_data['transportation_id']}",
+        headers=auth_header(ownership_data["user_a_id"]),
+    )
+
+    assert response.status_code == 404
+    assert db.session.get(Transportation, route_graph_data["transportation_id"]) is not None
+
+
+def test_delete_transportation_commit_error_returns_500(client, headers, route_graph_data, monkeypatch):
     """A failing database commit is reported as 500."""
     monkeypatch.setattr(f"{ROUTES}.db.session.commit", raise_error)
 
-    response = client.delete(stage.delete_url(), headers=headers)
+    response = client.delete(
+        f"/transportation/delete-transportation/{route_graph_data['transportation_id']}", headers=headers
+    )
 
     assert response.status_code == 500
