@@ -60,7 +60,9 @@ TravelBuddy uses a relational model designed around multi-stage journeys. A
 journey is a flat, ordered list of **stages** (e.g. the cities of a trip). Each
 stage belongs to one of the journey's countries; stages follow each other in
 the order of their `position`, and their dates are derived from that order and
-the journey's start date.
+the journey's start date. Consecutive stages share their travel day: a stage
+lasts from its arrival day to its departure day, which is the arrival day of
+the next stage.
 
 ```mermaid
 erDiagram
@@ -94,8 +96,8 @@ erDiagram
   (e.g. a flight into the country, then a train to the city), listed by
   departure time.
 - **Costs:** every stage has a budget; all stage budgets together may not
-  exceed the journey's budget, and all stage durations together not its
-  duration. A stage's spent money is the sum of its transportations,
+  exceed the journey's budget, and the days all stages cover together
+  (counting shared travel days once) not its duration. A stage's spent money is the sum of its transportations,
   accommodation, activities and spendings; the journey's spent money is the
   sum of its stages.
 - Removing a country from a journey deletes the stages in that country.

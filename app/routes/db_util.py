@@ -241,7 +241,10 @@ def adjust_stages_orders(other_stages, new_order, old_order=None):
 def recalculate_stage_dates(journey):
     """
     Sets the dates of all stages of the journey: they follow each other in the
-    order of their position, starting on the journey's start date. Does not commit.
+    order of their position, starting on the journey's start date. A stage
+    lasts from its arrival day to its departure day, and the departure day is
+    the arrival day of the next stage, so consecutive stages share that day.
+    Does not commit.
     """
     stages = db.session.execute(
         db.select(Stage)
@@ -257,7 +260,7 @@ def recalculate_stage_dates(journey):
         stage.scheduled_start_time = current_start
         stage.scheduled_end_time = current_start + timedelta(days=duration - 1)
 
-        current_start = stage.scheduled_end_time + timedelta(days=1)
+        current_start = stage.scheduled_end_time
 
 
 def fetch_media(current_user, storage_type):

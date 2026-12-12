@@ -96,9 +96,11 @@ def test_complete_trip_can_be_created_in_one_transaction(user_id):
 
     stages = _stages_in_order()
     assert [stage.title for stage in stages] == ["Porto", "Lisbon"]
-    # Dates are derived from the order and duration of the stages
+    # Dates are derived from the order and duration of the stages; Lisbon
+    # starts on Porto's departure day (the third day)
     assert stages[0].scheduled_start_time.date() == START.date()
-    assert stages[1].scheduled_start_time.date() == (START + timedelta(days=3)).date()
+    assert stages[0].scheduled_end_time.date() == (START + timedelta(days=2)).date()
+    assert stages[1].scheduled_start_time.date() == (START + timedelta(days=2)).date()
     assert _count(Accommodation) == 2
 
 
@@ -107,9 +109,9 @@ def test_failure_in_later_step_rolls_back_the_whole_trip(user_id):
     journey = journey_service.create_journey(user_id, _journey_data())
     stage_service.create_stage(user_id, journey.id, _stage_data("Porto", 1))
 
-    # 3 + 4 days do not fit into the 6-day journey
+    # 3 + 5 days sharing one travel day cover 7 days: too many for the 6-day journey
     with pytest.raises(ValidationFailed):
-        stage_service.create_stage(user_id, journey.id, _stage_data("Lisbon", 2, duration_days=4))
+        stage_service.create_stage(user_id, journey.id, _stage_data("Lisbon", 2, duration_days=5))
     db.session.rollback()
 
     assert _count(Journey) == 0
@@ -169,8 +171,8 @@ def test_update_journey_removing_country_closes_position_gaps(user_id):
 
     stages = _stages_in_order()
     assert [(stage.title, stage.position) for stage in stages] == [("Porto", 1), ("Faro", 2)]
-    # Faro moves up directly behind Porto (3 days)
-    assert stages[1].scheduled_start_time.date() == (START + timedelta(days=3)).date()
+    # Faro moves up directly behind Porto (3 days) and arrives on its departure day
+    assert stages[1].scheduled_start_time.date() == (START + timedelta(days=2)).date()
 
 
 @pytest.mark.parametrize("title", ["Porto", "Portugal Trip"])

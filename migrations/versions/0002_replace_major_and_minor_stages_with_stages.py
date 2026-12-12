@@ -18,12 +18,19 @@ How existing data is converted, per journey:
   transportations.
 - Spendings booked on a major stage's costs move to the costs of that first
   stage. Budgets of major stages and ``additional_info`` are dropped.
-- Stages keep the dates of their minor stages, even where consecutive
-  stages share a day (the departure day of one is the arrival day of the
-  next, as in data entered before dates were calculated). The extra stage
-  of a major stage without minor stages keeps the major stage's dates.
-  Only stages without dates get dates calculated: they start the day after
-  the previous stage ends (the first one on the journey's start).
+- Stages now share their travel day: a stage lasts from its arrival day to
+  its departure day, which is the arrival day of the next stage. Existing
+  dates are converted to that rule without moving any arrival day:
+  - every stage keeps the start date of its minor stage (the extra stage of
+    a major stage without minor stages takes the major stage's dates);
+  - its end moves to the start of the next stage, e.g. a one-day stage on
+    7 April followed by a stage from 8 April now lasts 7-8 April (2 days);
+  - the first stage starts on the journey's start;
+  - the last stage keeps its end;
+  - durations are recounted from the dates.
+  Recalculating the dates afterwards (as every change of a stage does)
+  then gives the same dates. Stages without dates are placed after the
+  previous stage, sharing its last day.
 
 This migration cannot be reverted: restore the backup taken before it ran.
 
@@ -33,6 +40,7 @@ Create Date: 2026-12-09
 
 """
 from datetime import timedelta
+from itertools import pairwise
 
 import sqlalchemy as sa
 from alembic import op
@@ -123,11 +131,9 @@ def _plan_stages(connection):
                 for minor in minors
             ]
 
-            uncovered_days = major.duration_days - sum(minor.duration_days for minor in minors)
-            if uncovered_days > 0:
-                # Without minor stages the extra stage covers the whole major stage, dates included.
-                own_dates = (major.scheduled_start_time, major.scheduled_end_time) if not minors else (None, None)
-                entries.append((next_id, major.title[:TITLE_MAX_LENGTH], uncovered_days, *own_dates))
+            filler = _uncovered_part_of_major(major, minors)
+            if filler is not None:
+                entries.append((next_id, major.title[:TITLE_MAX_LENGTH], *filler))
                 filler_ids.append(next_id)
                 next_id += 1
 
@@ -147,9 +153,45 @@ def _plan_stages(connection):
                     'country': major.country,
                     'journey_id': journey.id,
                 })
-                start = stage_end + timedelta(days=1)
+                start = stage_end
+
+        _share_travel_days([row for row in rows if row['journey_id'] == journey.id], journey.scheduled_start_time)
 
     return rows, filler_ids, first_stage_of_major
+
+
+def _uncovered_part_of_major(major, minors):
+    """
+    The days of a major stage that its minor stages leave uncovered at its
+    end, as ``(duration, start, end)`` of an extra stage, or None. Uses the
+    dates where they exist, because old durations counted travel days
+    inconsistently; the extra stage shares the last minor stage's last day.
+    """
+    if not minors:
+        return major.duration_days, major.scheduled_start_time, major.scheduled_end_time
+    last_end = minors[-1].scheduled_end_time
+    if major.scheduled_end_time is not None and last_end is not None:
+        uncovered_days = (major.scheduled_end_time - last_end).days
+        return (uncovered_days + 1, last_end, major.scheduled_end_time) if uncovered_days > 0 else None
+    covered_days = sum(minor.duration_days for minor in minors) - (len(minors) - 1)
+    uncovered_days = major.duration_days - covered_days
+    return (uncovered_days + 1, None, None) if uncovered_days > 0 else None
+
+
+def _share_travel_days(journey_rows, journey_start):
+    """
+    Converts the dates of one journey's stages (in position order) to the
+    shared-travel-day rule: start dates stay, each stage ends when the next
+    one starts, the first starts with the journey. Durations follow the dates.
+    """
+    if not journey_rows:
+        return
+    journey_rows[0]['scheduled_start_time'] = journey_start
+    for row, next_row in pairwise(journey_rows):
+        row['scheduled_end_time'] = next_row['scheduled_start_time']
+    for row in journey_rows:
+        row['scheduled_end_time'] = max(row['scheduled_end_time'], row['scheduled_start_time'])
+        row['duration_days'] = (row['scheduled_end_time'] - row['scheduled_start_time']).days + 1
 
 
 def _move_major_stage_children(connection, first_stage_of_major):

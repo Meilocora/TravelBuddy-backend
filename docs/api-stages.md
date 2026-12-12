@@ -18,13 +18,18 @@ Journey ── Stage (title, country, position, dates, costs, accommodation,
 - Stage dates are **derived**: stages follow each other in `position` order,
   starting on the journey's start date. The backend recalculates them on
   every create, update, delete and swap.
+- Consecutive stages **share their travel day**: a stage lasts from its
+  arrival day to its departure day, and the departure day is the arrival day
+  of the next stage. `duration_days` counts both days. Example: stage A
+  (3 days) 01.–03.10., stage B (2 days) 03.–04.10. So n stages cover
+  `sum(duration_days) - (n - 1)` days.
 - A stage can have **several transportations**. A transportation is an arrival
   at the stage (departure within ±1 day of the stage start), e.g. a flight into
   the country followed by a train to the city. They are returned sorted by
   departure time.
 - **Budgets:** stages keep their budget. All stage budgets of a journey together
-  may not exceed the journey's budget, and all stage durations together may not
-  exceed the journey's duration. The journey's `spent_money` is always the sum
+  may not exceed the journey's budget, and the days all stages cover (see
+  above) may not exceed the journey's duration. The journey's `spent_money` is always the sum
   of its stages' `spent_money` (transportations + accommodation + activities +
   spendings), calculated by the backend.
 - `additional_info` no longer exists.

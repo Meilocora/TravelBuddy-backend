@@ -159,8 +159,8 @@ def test_create_stage_success(client, auth_header, route_graph_data):
     assert stage_json["country"]["name"] == "Germany"
     assert stage_json["transportations"] == []
     assert stage_json["accommodation"]["place"] == "Hotel"
-    # Follows the 3-day Berlin stage
-    assert stage_json["scheduled_start_time"] == (START + timedelta(days=3)).strftime("%d.%m.%Y")
+    # Arrives on the departure day of the 3-day Berlin stage
+    assert stage_json["scheduled_start_time"] == (START + timedelta(days=2)).strftime("%d.%m.%Y")
 
     created = db.session.execute(
         db.select(Stage).filter_by(title="Hamburg", journey_id=route_graph_data["journey_id"])
@@ -180,8 +180,8 @@ def test_create_stage_in_between_moves_later_stages_back(client, auth_header, ro
     db.session.expire_all()
     stages = db.session.execute(db.select(Stage).order_by(Stage.position)).scalars().all()
     assert [(stage.title, stage.position) for stage in stages] == [("Hamburg", 1), ("Berlin", 2)]
-    # Berlin now starts after the 2-day Hamburg stage
-    assert stages[1].scheduled_start_time.date() == (START + timedelta(days=2)).date()
+    # Berlin now starts on the departure day of the 2-day Hamburg stage
+    assert stages[1].scheduled_start_time.date() == (START + timedelta(days=1)).date()
 
 
 def test_create_stage_journey_not_found(client, auth_header, route_graph_data):
@@ -234,11 +234,25 @@ def test_create_stage_rejects_budget_above_the_journey_budget(client, auth_heade
     assert "Max available amount for journey" in errors
 
 
-def test_create_stage_rejects_duration_above_the_journey_duration(client, auth_header, route_graph_data):
-    """All stages together must fit into the journey (9 days, 3 already planned)."""
+def test_create_stage_accepts_stages_that_fill_the_journey_sharing_a_travel_day(
+    client, auth_header, route_graph_data
+):
+    """Berlin (3 days) and 7 more days share one travel day: exactly the 9 days of the journey."""
     response = client.post(
         _create_url(route_graph_data["journey_id"]),
         json=_stage_payload(duration_days=7),
+        headers=auth_header(route_graph_data["user_id"]),
+    )
+
+    assert response.status_code == 201
+    assert response.get_json()["stage"]["scheduled_end_time"] == (START + timedelta(days=8)).strftime("%d.%m.%Y")
+
+
+def test_create_stage_rejects_duration_above_the_journey_duration(client, auth_header, route_graph_data):
+    """All stages together must fit into the journey: 3 + 8 days sharing one travel day need 10 of 9."""
+    response = client.post(
+        _create_url(route_graph_data["journey_id"]),
+        json=_stage_payload(duration_days=8),
         headers=auth_header(route_graph_data["user_id"]),
     )
 
@@ -526,8 +540,9 @@ def test_swap_stages_success(client, auth_header, route_graph_data):
     db.session.expire_all()
     first, second = db.session.get(Stage, first_id), db.session.get(Stage, second_id)
     assert (first.position, second.position) == (2, 1)
-    # The 1-day stage now comes first, Berlin starts one day later
-    assert first.scheduled_start_time.date() == (START + timedelta(days=1)).date()
+    # The 1-day stage now comes first; Berlin arrives on that same day
+    assert second.scheduled_start_time.date() == START.date()
+    assert first.scheduled_start_time.date() == START.date()
 
 
 def test_swap_stages_not_found(client, auth_header, route_graph_data):

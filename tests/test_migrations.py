@@ -169,13 +169,15 @@ def test_stages_keep_ids_order_and_dates(migrated):
     stages = _rows(migrated, "SELECT id, title, country, position, duration_days, "
                              "date(scheduled_start_time), date(scheduled_end_time) FROM stages ORDER BY position")
 
+    # Without dates in the old data, stages follow each other sharing their travel day
     porto, lisbon, portugal_rest, spain = stages
     assert porto == (10, "Porto", "Portugal", 1, 2, "2027-01-01", "2027-01-02")
-    assert lisbon == (11, "Lisbon", "Portugal", 2, 3, "2027-01-03", "2027-01-05")
-    # The day of the major stage not covered by minor stages becomes a stage of its own
-    assert portugal_rest[1:] == ("Portugal Coast", "Portugal", 3, 1, "2027-01-06", "2027-01-06")
+    assert lisbon == (11, "Lisbon", "Portugal", 2, 3, "2027-01-02", "2027-01-04")
+    # The 2 days of the major stage not covered by minor stages (5 and 6 January)
+    # become a stage of its own, arriving on Lisbon's departure day
+    assert portugal_rest[1:] == ("Portugal Coast", "Portugal", 3, 3, "2027-01-04", "2027-01-06")
     # A major stage without minor stages becomes one stage
-    assert spain[1:] == ("Spain Trip", "Spain", 4, 5, "2027-01-07", "2027-01-11")
+    assert spain[1:] == ("Spain Trip", "Spain", 4, 5, "2027-01-06", "2027-01-10")
 
 
 def test_children_of_minor_stages_move_to_their_stage(migrated):
@@ -235,11 +237,12 @@ def test_new_stages_get_ids_after_the_migrated_ones(migrated):
 
 
 
-def test_stages_keep_the_dates_of_their_minor_stages(migration_app):
+def test_dates_are_converted_to_shared_travel_days(migration_app):
     """
-    Data entered before dates were calculated: consecutive minor stages share
-    their travel day, and the last major stage has dates but no minor stages.
-    The migration must not shift these dates.
+    Data entered before dates were calculated: the first stage starts a day
+    after the journey, Iguazu and Salta share their travel day, there is a
+    free day before the last major stage, which has dates but no minor
+    stages. Arrival days stay; each stage ends when the next one starts.
     """
     upgrade(directory=MIGRATIONS_DIR, revision="0001")
     with db.engine.begin() as connection:
@@ -260,11 +263,13 @@ def test_stages_keep_the_dates_of_their_minor_stages(migration_app):
     with db.engine.connect() as connection:
         stages = _rows(connection, "SELECT title, date(scheduled_start_time), date(scheduled_end_time) "
                                    "FROM stages ORDER BY position")
+        durations = _rows(connection, "SELECT duration_days FROM stages ORDER BY position")
     assert stages == [
-        ("Iguazu", "2026-01-12", "2026-01-14"),
-        ("Salta", "2026-01-14", "2026-01-15"),
+        ("Iguazu", "2026-01-11", "2026-01-14"),  # starts with the journey
+        ("Salta", "2026-01-14", "2026-01-17"),  # ends when Departure starts
         ("Departure", "2026-01-17", "2026-01-18"),
     ]
+    assert durations == [(4,), (4,), (2,)]
 
 # ---------------------------------------------------------------------------
 # 0003: production schema drift
