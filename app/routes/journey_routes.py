@@ -1,11 +1,10 @@
-from datetime import timedelta
 
 from flask import Blueprint, jsonify, request
 
-from app.models import Costs, MajorStage, Spendings
+from app.models import Costs, Spendings, Stage
 from app.routes.db_util import fetch_journeys
 from app.routes.route_protection import token_required
-from app.routes.util import formatDateToString, parseDate
+from app.routes.util import formatDateToString
 from app.services import journey_service
 from app.services.errors import NotFoundError, ValidationFailed
 from db import db
@@ -57,7 +56,7 @@ def create_journey(current_user):
             'scheduled_end_time': formatDateToString(new_journey.scheduled_end_time),
             'duration_days': new_journey.duration_days,
             'countries': new_journey.countries,
-            'majorStagesIds': []}
+            'stagesIds': []}
     
     return jsonify({'journey': response_journey}), 201
     
@@ -84,8 +83,8 @@ def update_journey(current_user, journeyId):
 
     duration_days = int(journey['duration_days']['value'])
 
-    major_stages_ids = db.session.execute(
-        db.select(MajorStage.id).filter_by(journey_id=journeyId)
+    stages_ids = db.session.execute(
+        db.select(Stage.id).filter_by(journey_id=journeyId).order_by(Stage.position)
     ).scalars().all()
     journey_spendings = db.session.execute(
         db.select(Spendings).join(Costs).filter(Costs.journey_id == journeyId)
@@ -96,14 +95,14 @@ def update_journey(current_user, journeyId):
             'description': journey['description']['value'],
             'costs': {
                 'budget': journey['budget']['value'],
-                'spent_money': journey['spent_money']['value'],
+                'spent_money': updated_journey.costs.spent_money,
                 'money_exceeded': updated_journey.costs.money_exceeded,
             },
             'scheduled_start_time': journey['scheduled_start_time']['value'],
-            'scheduled_end_time': (parseDate(journey['scheduled_start_time']['value']) + timedelta(days=duration_days)),
+            'scheduled_end_time': formatDateToString(updated_journey.scheduled_end_time),
             'duration_days': duration_days,
             'countries': journey['countries']['value'],
-            'majorStagesIds': major_stages_ids}
+            'stagesIds': stages_ids}
     
     if journey_spendings:
         response_journey['costs']['spendings'] = [{'id': spending.id, 'name': spending.name, 'amount': spending.amount, 'date': formatDateToString(spending.date), 'category': spending.category} for spending in journey_spendings]

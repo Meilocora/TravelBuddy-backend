@@ -1,7 +1,7 @@
 from flask import Blueprint, jsonify, request
 
 from app.models import CustomCountry, PlaceToVisit
-from app.routes.resource_access import get_user_custom_country, get_user_minor_stage, get_user_place
+from app.routes.resource_access import get_user_custom_country, get_user_place, get_user_stage
 from app.routes.route_protection import token_required
 from app.validation.place_validation import PlaceValidation
 from db import db
@@ -29,7 +29,7 @@ def get_places(current_user):
                 'latitude': place.latitude, 
                 'longitude': place.longitude,
                 'link': place.link,
-                'minorStageIds': [stage.id for stage in place.minor_stages]
+                'stageIds': [stage.id for stage in place.stages]
             })    
         return jsonify({'places': places_list}), 200
     except Exception:
@@ -39,18 +39,18 @@ def get_places(current_user):
         }), 500
     
     
-@place_bp.route('/get-available-places-by-country/<int:minorStageId>/<string:countryName>', methods=['GET'])
+@place_bp.route('/get-available-places-by-country/<int:stageId>/<string:countryName>', methods=['GET'])
 @token_required
-def get_places_by_country(current_user, minorStageId, countryName):
+def get_places_by_country(current_user, stageId, countryName):
     try:        
-        minor_stage = get_user_minor_stage(
+        stage = get_user_stage(
                     current_user,
-                    minorStageId,
-                    major_stage_id=None,
+                    stageId,
+                    journey_id=None,
                 )
         
-        if minor_stage is None:
-            return None
+        if stage is None:
+            return jsonify({'error': 'Stage not found'}), 404
             
         country = db.session.execute(db.select(CustomCountry).filter_by(user_id = current_user, name=countryName)).scalars().first()
         result = db.session.execute(db.select(PlaceToVisit).filter_by(user_id=current_user, custom_country_id=country.id))
@@ -58,7 +58,7 @@ def get_places_by_country(current_user, minorStageId, countryName):
                           
         places_list = []
         for place in places:
-            stage_ids = [stage.id for stage in place.minor_stages]
+            stage_ids = [stage.id for stage in place.stages]
             # Append the whole place, that matches the model from frontend to the list
             places_list.append({
                 'countryId': place.custom_country_id,
@@ -70,7 +70,7 @@ def get_places_by_country(current_user, minorStageId, countryName):
                 'latitude': place.latitude, 
                 'longitude': place.longitude,
                 'link': place.link,
-                'minorStageIds': stage_ids,
+                'stageIds': stage_ids,
             })    
                     
         return jsonify({'places': places_list, 'countryId': country.id}), 200
@@ -133,7 +133,7 @@ def create_place(current_user):
                 'latitude': new_place.latitude,
                 'longitude': new_place.longitude,
                 'link': new_place.link,
-                'minorStageIds': []
+                'stageIds': []
                 }
         
         return jsonify({'place': response_place}), 201
@@ -188,7 +188,7 @@ def update_place(current_user, placeId):
                 'latitude': place['latitude']['value'],
                 'longitude': place['longitude']['value'],
                 'link': place['link']['value'],
-                'minorStageIds': [stage.id for stage in old_place.minor_stages]
+                'stageIds': [stage.id for stage in old_place.stages]
                 }
         
         
@@ -303,23 +303,23 @@ def delete_place(current_user, placeId):
         return jsonify({'error': 'Internal server error'}), 500
     
     
-@place_bp.route('/add-minor-stage-to-place/<int:placeId>/<int:minorStageId>', methods=['POST'])
+@place_bp.route('/add-stage-to-place/<int:placeId>/<int:stageId>', methods=['POST'])
 @token_required
-def add_minor_stage_to_place(current_user, placeId, minorStageId):
+def add_stage_to_place(current_user, placeId, stageId):
     try:
         place = get_user_place(current_user, placeId)
-        minor_stage = get_user_minor_stage(
+        stage = get_user_stage(
             current_user,
-            minorStageId
+            stageId
         )
 
-        if place is None or minor_stage is None:
+        if place is None or stage is None:
             return jsonify({'error': 'Resource not found'}), 404
 
         
         # Prüfe ob Zuordnung bereits existiert
-        if minor_stage not in place.minor_stages:
-            place.minor_stages.append(minor_stage)
+        if stage not in place.stages:
+            place.stages.append(stage)
             db.session.commit()
 
         return '', 200
@@ -327,22 +327,22 @@ def add_minor_stage_to_place(current_user, placeId, minorStageId):
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
     
-@place_bp.route('/remove-minor-stage-from-place/<int:placeId>/<int:minorStageId>', methods=['POST'])
+@place_bp.route('/remove-stage-from-place/<int:placeId>/<int:stageId>', methods=['POST'])
 @token_required
-def remove_minor_stage_from_place(current_user, placeId, minorStageId):
+def remove_stage_from_place(current_user, placeId, stageId):
     try:
         place = get_user_place(current_user, placeId)
-        minor_stage = get_user_minor_stage(
+        stage = get_user_stage(
             current_user,
-            minorStageId
+            stageId
         )
 
-        if place is None or minor_stage is None:
+        if place is None or stage is None:
             return jsonify({'error': 'Resource not found'}), 404
 
         
-        if minor_stage in place.minor_stages:
-            place.minor_stages.remove(minor_stage)
+        if stage in place.stages:
+            place.stages.remove(stage)
             db.session.commit()
 
         return '', 200

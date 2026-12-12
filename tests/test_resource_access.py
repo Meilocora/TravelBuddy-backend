@@ -10,15 +10,13 @@ import pytest
 from app.routes.resource_access import (
     get_user_activity,
     get_user_journey,
-    get_user_major_stage,
     get_user_medium,
-    get_user_minor_stage,
+    get_user_stage,
 )
 
 LOOKUPS = [
     pytest.param(get_user_journey, "journey", id="journey"),
-    pytest.param(get_user_major_stage, "major", id="major_stage"),
-    pytest.param(get_user_minor_stage, "minor", id="minor_stage"),
+    pytest.param(get_user_stage, "stage", id="stage"),
     pytest.param(get_user_activity, "activity", id="activity"),
     pytest.param(get_user_medium, "medium", id="medium"),
 ]

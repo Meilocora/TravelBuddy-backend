@@ -11,28 +11,28 @@ from datetime import datetime
 
 from helpers import field
 
-from app.models import Activity, CustomCountry, Medium, MinorStage, PlaceToVisit
+from app.models import Activity, CustomCountry, Medium, PlaceToVisit, Stage
 from db import db
 
 
-def test_user_cannot_reorder_foreign_minor_stage(client, auth_header, ownership_data):
+def test_user_cannot_reorder_foreign_stage(client, auth_header, ownership_data):
     """
-    A swap request mixing an own and a foreign minor stage is rejected as a
+    A swap request mixing an own and a foreign stage is rejected as a
     whole: neither stage may be repositioned, not even partially.
     """
-    minor_a_id = ownership_data["minor_a_id"]
-    minor_b_id = ownership_data["minor_b_id"]  # owned by User B
+    stage_a_id = ownership_data["stage_a_id"]
+    stage_b_id = ownership_data["stage_b_id"]  # owned by User B
 
-    db.session.get(MinorStage, minor_a_id).position = 0
-    db.session.get(MinorStage, minor_b_id).position = 5
+    db.session.get(Stage, stage_a_id).position = 0
+    db.session.get(Stage, stage_b_id).position = 5
     db.session.commit()
 
     response = client.post(
-        "/minor_stage/swap-minor-stages",
+        "/stage/swap-stages",
         json={
             "stagesPositionList": [
-                {"id": minor_a_id, "position": 10},
-                {"id": minor_b_id, "position": 11},
+                {"id": stage_a_id, "position": 10},
+                {"id": stage_b_id, "position": 11},
             ]
         },
         headers=auth_header(ownership_data["user_a_id"]),
@@ -40,18 +40,18 @@ def test_user_cannot_reorder_foreign_minor_stage(client, auth_header, ownership_
 
     assert response.status_code == 404
     db.session.expire_all()
-    assert db.session.get(MinorStage, minor_a_id).position == 0
-    assert db.session.get(MinorStage, minor_b_id).position == 5
+    assert db.session.get(Stage, stage_a_id).position == 0
+    assert db.session.get(Stage, stage_b_id).position == 5
 
 
-def test_user_cannot_attach_medium_to_foreign_minor_stage(client, auth_header, ownership_data):
-    """User A's medium must not be linkable to User B's minor stage."""
+def test_user_cannot_attach_medium_to_foreign_stage(client, auth_header, ownership_data):
+    """User A's medium must not be linkable to User B's stage."""
     user_a_id = ownership_data["user_a_id"]
     medium_a_id = ownership_data["medium_a_id"]
 
     medium = db.session.get(Medium, medium_a_id)
     assert medium.user_id == user_a_id
-    assert medium.minor_stage_id is None
+    assert medium.stage_id is None
 
     response = client.post(
         f"/medium/update-medium/{medium_a_id}",
@@ -61,7 +61,7 @@ def test_user_cannot_attach_medium_to_foreign_minor_stage(client, auth_header, o
             "longitude": field(None),
             "timestamp": field("03.09.2026 14:00"),
             "description": field("Updated description"),
-            "minorStageId": field(ownership_data["minor_b_id"]),
+            "stageId": field(ownership_data["stage_b_id"]),
             "placeToVisitId": field(None),
         },
         headers=auth_header(user_a_id),
@@ -69,13 +69,13 @@ def test_user_cannot_attach_medium_to_foreign_minor_stage(client, auth_header, o
 
     assert response.status_code == 404
     db.session.expire_all()
-    assert db.session.get(Medium, medium_a_id).minor_stage_id is None
+    assert db.session.get(Medium, medium_a_id).stage_id is None
 
 
-def test_activity_cannot_be_updated_through_different_minor_stage(client, auth_header, ownership_data):
+def test_activity_cannot_be_updated_through_different_stage(client, auth_header, ownership_data):
     """
-    An activity may only be updated through the minor stage it belongs to,
-    even if the other minor stage is owned by the same user.
+    An activity may only be updated through the stage it belongs to,
+    even if the other stage is owned by the same user.
 
     This prevents moving or modifying child objects through an unrelated
     parent resource in the URL.
@@ -84,20 +84,21 @@ def test_activity_cannot_be_updated_through_different_minor_stage(client, auth_h
     activity_id = ownership_data["activity_a_id"]
     original_name = db.session.get(Activity, activity_id).name
 
-    other_minor_stage = MinorStage(
+    other_stage = Stage(
         title="Another User A Stage",
         scheduled_start_time=datetime(2026, 9, 2, 8, 0),
         scheduled_end_time=datetime(2026, 9, 3, 20, 0),
         duration_days=1,
-        position=1,
-        major_stage_id=ownership_data["major_a_id"],
+        position=2,
+        country="Germany",
+        journey_id=ownership_data["journey_a_id"],
     )
-    db.session.add(other_minor_stage)
+    db.session.add(other_stage)
     db.session.commit()
-    other_minor_id = other_minor_stage.id
+    other_stage_id = other_stage.id
 
     response = client.post(
-        f"/activity/update-activity/{other_minor_id}/{activity_id}",
+        f"/activity/update-activity/{other_stage_id}/{activity_id}",
         json={
             "name": field("Illegally Updated Activity"),
             "description": field("Should never be applied"),
@@ -114,7 +115,7 @@ def test_activity_cannot_be_updated_through_different_minor_stage(client, auth_h
     assert response.status_code == 404
     db.session.expire_all()
     activity = db.session.get(Activity, activity_id)
-    assert activity.minor_stage_id == ownership_data["minor_a_id"]
+    assert activity.stage_id == ownership_data["stage_a_id"]
     assert activity.name == original_name
 
 

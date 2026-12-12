@@ -59,7 +59,7 @@ class JourneyValidation(Validation):
      
      
   @staticmethod
-  def validate_journey_update(journey, existing_journeys, major_stages, assigned_titles, old_journey):
+  def validate_journey_update(journey, existing_journeys, stages, assigned_titles, old_journey):
           errors = False
         
           for key, value in journey.items():
@@ -108,7 +108,7 @@ class JourneyValidation(Validation):
 
           if not duration_days_val:
               duration_days = int(duration_days_raw)
-              stage_duration_val = JourneyValidation().validate_stage_duration(duration_days, [major_stage.duration_days for major_stage in major_stages])
+              stage_duration_val = JourneyValidation().validate_stage_duration(duration_days, [stage.duration_days for stage in stages])
               if stage_duration_val:
                    journey['duration_days']['errors'].append(f", {stage_duration_val}")
                    journey['duration_days']['isValid'] = False

@@ -7,11 +7,10 @@ from app.models import (
     Currency,
     CustomCountry,
     Journey,
-    MajorStage,
     Medium,
-    MinorStage,
     PlaceToVisit,
     Spendings,
+    Stage,
     Transportation,
 )
 from db import db
@@ -78,71 +77,45 @@ def get_user_currency(user_id: int, currency_id: int):
 # Journey children
 # ---------------------------------------------------------------------------
 
-def get_user_major_stage(
+def _stage_belongs_to_user(user_id: int):
+    return Stage.journey.has(Journey.user_id == user_id)
+
+
+def get_user_stage(
     user_id: int,
-    major_stage_id: int,
+    stage_id: int,
     journey_id: int | None = None,
 ):
-    statement = db.select(MajorStage).where(
-        MajorStage.id == major_stage_id,
-        MajorStage.journey.has(
-            Journey.user_id == user_id
-        ),
+    statement = db.select(Stage).where(
+        Stage.id == stage_id,
+        _stage_belongs_to_user(user_id),
     )
 
     if journey_id is not None:
         statement = statement.where(
-            MajorStage.journey_id == journey_id
-        )
-
-    return _single_result(statement)
-
-
-def get_user_minor_stage(
-    user_id: int,
-    minor_stage_id: int,
-    major_stage_id: int | None = None,
-):
-    statement = db.select(MinorStage).where(
-        MinorStage.id == minor_stage_id,
-        MinorStage.major_stage.has(
-            MajorStage.journey.has(
-                Journey.user_id == user_id
-            )
-        ),
-    )
-
-    if major_stage_id is not None:
-        statement = statement.where(
-            MinorStage.major_stage_id == major_stage_id
+            Stage.journey_id == journey_id
         )
 
     return _single_result(statement)
 
 
 # ---------------------------------------------------------------------------
-# Minor-stage children
+# Stage children
 # ---------------------------------------------------------------------------
 
 def get_user_activity(
     user_id: int,
     activity_id: int,
-    minor_stage_id: int | None = None,
+    stage_id: int | None = None,
 ):
     statement = db.select(Activity).where(
         Activity.id == activity_id,
-        Activity.minor_stage.has(
-            MinorStage.major_stage.has(
-                MajorStage.journey.has(
-                    Journey.user_id == user_id
-                )
-            )
-        ),
+        Activity.stage.has(_stage_belongs_to_user(user_id)),
     )
 
-    if minor_stage_id is not None:
+    if stage_id is not None:
         statement = statement.where(
-            Activity.minor_stage_id == minor_stage_id
+            Activity.stage_id == stage_id
         )
 
     return _single_result(statement)
@@ -151,59 +124,43 @@ def get_user_activity(
 def get_user_accommodation(
     user_id: int,
     accommodation_id: int,
-    minor_stage_id: int | None = None,
+    stage_id: int | None = None,
 ):
     statement = db.select(Accommodation).where(
         Accommodation.id == accommodation_id,
-        Accommodation.minor_stage.has(
-            MinorStage.major_stage.has(
-                MajorStage.journey.has(
-                    Journey.user_id == user_id
-                )
-            )
-        ),
+        Accommodation.stage.has(_stage_belongs_to_user(user_id)),
     )
 
-    if minor_stage_id is not None:
+    if stage_id is not None:
         statement = statement.where(
-            Accommodation.minor_stage_id == minor_stage_id
+            Accommodation.stage_id == stage_id
+        )
+
+    return _single_result(statement)
+
+
+def get_user_transportation(
+    user_id: int,
+    transportation_id: int,
+    stage_id: int | None = None,
+):
+    statement = db.select(Transportation).where(
+        Transportation.id == transportation_id,
+        Transportation.stage.has(_stage_belongs_to_user(user_id)),
+    )
+
+    if stage_id is not None:
+        statement = statement.where(
+            Transportation.stage_id == stage_id
         )
 
     return _single_result(statement)
 
 
 # ---------------------------------------------------------------------------
-# Transportation
-#
-# Transportation can belong either directly to a MajorStage or to a MinorStage.
-# ---------------------------------------------------------------------------
-
-def get_user_transportation(user_id: int, transportation_id: int):
-    return _single_result(
-        db.select(Transportation).where(
-            Transportation.id == transportation_id,
-            or_(
-                Transportation.major_stage.has(
-                    MajorStage.journey.has(
-                        Journey.user_id == user_id
-                    )
-                ),
-                Transportation.minor_stage.has(
-                    MinorStage.major_stage.has(
-                        MajorStage.journey.has(
-                            Journey.user_id == user_id
-                        )
-                    )
-                ),
-            ),
-        )
-    )
-
-
-# ---------------------------------------------------------------------------
 # Costs
 #
-# Costs can belong to Journey, MajorStage or MinorStage.
+# Costs belong either to a Journey or to a Stage.
 # ---------------------------------------------------------------------------
 
 def _costs_belong_to_user(user_id: int):
@@ -211,18 +168,7 @@ def _costs_belong_to_user(user_id: int):
         Costs.journey.has(
             Journey.user_id == user_id
         ),
-        Costs.major_stage.has(
-            MajorStage.journey.has(
-                Journey.user_id == user_id
-            )
-        ),
-        Costs.minor_stage.has(
-            MinorStage.major_stage.has(
-                MajorStage.journey.has(
-                    Journey.user_id == user_id
-                )
-            )
-        ),
+        Costs.stage.has(_stage_belongs_to_user(user_id)),
     )
 
 
@@ -252,31 +198,13 @@ def get_user_spending(user_id: int, spending_id: int):
 # Useful for endpoints such as stage reordering.
 # ---------------------------------------------------------------------------
 
-def get_user_major_stages_by_ids(user_id: int, stage_ids: list[int]):
+def get_user_stages_by_ids(user_id: int, stage_ids: list[int]):
     if not stage_ids:
         return []
 
     return db.session.execute(
-        db.select(MajorStage).where(
-            MajorStage.id.in_(stage_ids),
-            MajorStage.journey.has(
-                Journey.user_id == user_id
-            ),
-        )
-    ).scalars().all()
-
-
-def get_user_minor_stages_by_ids(user_id: int, stage_ids: list[int]):
-    if not stage_ids:
-        return []
-
-    return db.session.execute(
-        db.select(MinorStage).where(
-            MinorStage.id.in_(stage_ids),
-            MinorStage.major_stage.has(
-                MajorStage.journey.has(
-                    Journey.user_id == user_id
-                )
-            ),
+        db.select(Stage).where(
+            Stage.id.in_(stage_ids),
+            _stage_belongs_to_user(user_id),
         )
     ).scalars().all()
