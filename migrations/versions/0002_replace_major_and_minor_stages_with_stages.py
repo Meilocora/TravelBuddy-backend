@@ -18,8 +18,12 @@ How existing data is converted, per journey:
   transportations.
 - Spendings booked on a major stage's costs move to the costs of that first
   stage. Budgets of major stages and ``additional_info`` are dropped.
-- All dates are recalculated from the journey's start; for consistent data
-  they stay the same.
+- Stages keep the dates of their minor stages, even where consecutive
+  stages share a day (the departure day of one is the arrival day of the
+  next, as in data entered before dates were calculated). The extra stage
+  of a major stage without minor stages keeps the major stage's dates.
+  Only stages without dates get dates calculated: they start the day after
+  the previous stage ends (the first one on the journey's start).
 
 This migration cannot be reverted: restore the backup taken before it ran.
 
@@ -48,12 +52,14 @@ major_stages = sa.table(
     sa.column('id', sa.Integer), sa.column('title', sa.String),
     sa.column('duration_days', sa.Integer), sa.column('country', sa.String),
     sa.column('position', sa.Integer), sa.column('journey_id', sa.Integer),
+    sa.column('scheduled_start_time', sa.DateTime), sa.column('scheduled_end_time', sa.DateTime),
 )
 minor_stages = sa.table(
     'minor_stages',
     sa.column('id', sa.Integer), sa.column('title', sa.String),
     sa.column('duration_days', sa.Integer), sa.column('position', sa.Integer),
     sa.column('major_stage_id', sa.Integer),
+    sa.column('scheduled_start_time', sa.DateTime), sa.column('scheduled_end_time', sa.DateTime),
 )
 journeys = sa.table(
     'journeys',
@@ -112,29 +118,36 @@ def _plan_stages(connection):
                 .where(minor_stages.c.major_stage_id == major.id)
                 .order_by(minor_stages.c.position, minor_stages.c.id)
             ).all()
-            entries = [(minor.id, minor.title, minor.duration_days) for minor in minors]
+            entries = [
+                (minor.id, minor.title, minor.duration_days, minor.scheduled_start_time, minor.scheduled_end_time)
+                for minor in minors
+            ]
 
             uncovered_days = major.duration_days - sum(minor.duration_days for minor in minors)
             if uncovered_days > 0:
-                entries.append((next_id, major.title[:TITLE_MAX_LENGTH], uncovered_days))
+                # Without minor stages the extra stage covers the whole major stage, dates included.
+                own_dates = (major.scheduled_start_time, major.scheduled_end_time) if not minors else (None, None)
+                entries.append((next_id, major.title[:TITLE_MAX_LENGTH], uncovered_days, *own_dates))
                 filler_ids.append(next_id)
                 next_id += 1
 
-            for index, (stage_id, title, duration) in enumerate(entries):
+            for index, (stage_id, title, duration, own_start, own_end) in enumerate(entries):
                 if index == 0:
                     first_stage_of_major[major.id] = stage_id
                 position += 1
+                stage_start = own_start or start
+                stage_end = own_end or stage_start + timedelta(days=duration - 1)
                 rows.append({
                     'id': stage_id,
                     'title': title,
-                    'scheduled_start_time': start,
-                    'scheduled_end_time': start + timedelta(days=duration - 1),
+                    'scheduled_start_time': stage_start,
+                    'scheduled_end_time': stage_end,
                     'duration_days': duration,
                     'position': position,
                     'country': major.country,
                     'journey_id': journey.id,
                 })
-                start += timedelta(days=duration)
+                start = stage_end + timedelta(days=1)
 
     return rows, filler_ids, first_stage_of_major
 

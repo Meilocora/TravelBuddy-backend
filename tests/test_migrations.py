@@ -232,3 +232,81 @@ def test_new_stages_get_ids_after_the_migrated_ones(migrated):
     new_id = _rows(migrated, "SELECT id FROM stages WHERE title = 'New'")[0][0]
 
     assert new_id > max(row[0] for row in _rows(migrated, "SELECT id FROM stages WHERE title != 'New'"))
+
+
+
+def test_stages_keep_the_dates_of_their_minor_stages(migration_app):
+    """
+    Data entered before dates were calculated: consecutive minor stages share
+    their travel day, and the last major stage has dates but no minor stages.
+    The migration must not shift these dates.
+    """
+    upgrade(directory=MIGRATIONS_DIR, revision="0001")
+    with db.engine.begin() as connection:
+        _insert(connection, "users", id=1, username="u", email="u@example.com", password="x")
+        _insert(connection, "journeys", id=1, name="Argentina", scheduled_start_time=datetime(2026, 1, 11),
+                duration_days=8, countries="Argentina", user_id=1)
+        _insert(connection, "major_stages", id=1, title="North", duration_days=5, country="Argentina", position=1,
+                journey_id=1, scheduled_start_time=datetime(2026, 1, 11), scheduled_end_time=datetime(2026, 1, 15))
+        _insert(connection, "minor_stages", id=1, title="Iguazu", duration_days=3, position=1, major_stage_id=1,
+                scheduled_start_time=datetime(2026, 1, 12), scheduled_end_time=datetime(2026, 1, 14))
+        _insert(connection, "minor_stages", id=2, title="Salta", duration_days=2, position=2, major_stage_id=1,
+                scheduled_start_time=datetime(2026, 1, 14), scheduled_end_time=datetime(2026, 1, 15))
+        _insert(connection, "major_stages", id=2, title="Departure", duration_days=2, country="Argentina",
+                position=2, journey_id=1,
+                scheduled_start_time=datetime(2026, 1, 17), scheduled_end_time=datetime(2026, 1, 18))
+    upgrade(directory=MIGRATIONS_DIR, revision="0002")
+
+    with db.engine.connect() as connection:
+        stages = _rows(connection, "SELECT title, date(scheduled_start_time), date(scheduled_end_time) "
+                                   "FROM stages ORDER BY position")
+    assert stages == [
+        ("Iguazu", "2026-01-12", "2026-01-14"),
+        ("Salta", "2026-01-14", "2026-01-15"),
+        ("Departure", "2026-01-17", "2026-01-18"),
+    ]
+
+# ---------------------------------------------------------------------------
+# 0003: production schema drift
+# ---------------------------------------------------------------------------
+
+# The state of the production database before 0003, applied on top of 0001.
+PRODUCTION_DRIFT = [
+    "ALTER TABLE media RENAME CONSTRAINT media_pkey TO images_pkey",
+    "ALTER TABLE media RENAME CONSTRAINT media_user_id_fkey TO fk_images_user",
+    "ALTER TABLE media RENAME CONSTRAINT media_place_to_visit_id_fkey TO images_place_to_visit_id_fkey",
+    ("ALTER TABLE media ADD CONSTRAINT fk_images_place_to_visit FOREIGN KEY (place_to_visit_id) "
+     "REFERENCES places_to_visit(id) ON DELETE CASCADE"),
+    "ALTER TABLE media DROP CONSTRAINT media_minor_stage_id_fkey",
+    ("ALTER TABLE media ADD CONSTRAINT fk_images_minor_stage FOREIGN KEY (minor_stage_id) "
+     "REFERENCES minor_stages(id) ON DELETE CASCADE"),
+    "CREATE INDEX idx_images_minor_stage_id ON media (minor_stage_id)",
+    "CREATE INDEX idx_images_place_to_visit_id ON media (place_to_visit_id)",
+    "CREATE INDEX idx_images_user_id ON media (user_id)",
+    "ALTER SEQUENCE media_id_seq RENAME TO images_id_seq",
+    "COMMENT ON COLUMN media.asset_id IS 'Asset Id from the mobile device for a locally saved Medium'",
+    "ALTER TABLE journeys ALTER COLUMN scheduled_start_time DROP NOT NULL",
+]
+
+
+def test_production_drift_is_aligned_with_the_models(migration_app):
+    if db.engine.dialect.name != "postgresql":
+        pytest.skip("the drift only exists in the PostgreSQL production database")
+    upgrade(directory=MIGRATIONS_DIR, revision="0001")
+    with db.engine.begin() as connection:
+        for statement in PRODUCTION_DRIFT:
+            connection.execute(text(statement))
+    assert _schema_differences() != []
+
+    upgrade(directory=MIGRATIONS_DIR)
+
+    assert _schema_differences() == []
+    inspector = db.inspect(db.engine)
+    media_constraints = {fk["name"] for fk in inspector.get_foreign_keys("media")}
+    media_constraints.add(inspector.get_pk_constraint("media")["name"])
+    assert media_constraints == {
+        "media_pkey", "media_user_id_fkey", "media_place_to_visit_id_fkey", "media_stage_id_fkey",
+    }
+    assert inspector.get_indexes("media") == []
+    with db.engine.connect() as connection:
+        assert connection.execute(text("SELECT pg_get_serial_sequence('media', 'id')")).scalar() == "public.media_id_seq"

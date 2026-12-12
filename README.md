@@ -190,7 +190,7 @@ Foreign keys are enforced (`PRAGMA foreign_keys=ON`), as in PostgreSQL, so
 | `tests/test_<resource>_routes.py`    | Endpoint tests per blueprint, grouped by endpoint          |
 | `tests/test_services.py`             | Transaction behavior and errors of the service layer       |
 | `tests/test_database_setup.py`       | Guards that the test database enforces foreign keys        |
-| `tests/test_migrations.py`           | Migrations match the models; `0002` converts old data      |
+| `tests/test_migrations.py`           | Migrations match the models; `0002` converts old data, `0003` aligns the production schema |
 | `tests/test_resource_access.py`      | Unit tests for the ownership-aware lookup helpers          |
 | `tests/test_authorization.py`        | Ownership checks for delete endpoints                      |
 | `tests/test_security_regressions.py` | Regression tests for cross-account access                  |
@@ -458,7 +458,17 @@ flask --app server:create_app db check           # should report no differences
 ```
 
 If `db check` reports differences, the database had drifted from the models
-before; resolve them with a new migration.
+before; resolve them with a new migration. Migration `0003` does this for the
+production database, whose `media` table had been changed by hand. Before
+`0002` and `0003` have run, `db check` on production reports these differences.
+
+**Hosting without the Dockerfile or Procfile** (for example Render's native
+Python runtime) does not apply migrations by itself. Put the upgrade in front
+of the start command:
+
+```bash
+flask --app server:create_app db upgrade && gunicorn --bind 0.0.0.0:$PORT "server:create_app()"
+```
 
 ---
 
