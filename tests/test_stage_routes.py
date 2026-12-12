@@ -231,7 +231,7 @@ def test_create_stage_rejects_budget_above_the_journey_budget(client, auth_heade
 
     assert response.status_code == 400
     errors = " ".join(response.get_json()["stageFormValues"]["budget"]["errors"])
-    assert "Max available amount for journey" in errors
+    assert "Max available amount for journey: 4.300,00 €" in errors
 
 
 def test_create_stage_accepts_stages_that_fill_the_journey_sharing_a_travel_day(

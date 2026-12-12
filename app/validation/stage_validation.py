@@ -1,22 +1,4 @@
-import locale
-
-from app.validation.validation import Validation
-
-# Set German locale with fallback for different operating systems
-try:
-    # Try Windows German locale first
-    locale.setlocale(locale.LC_ALL, 'German_Germany.1252')
-except locale.Error:
-    try:
-        # Try Unix/Linux German locale
-        locale.setlocale(locale.LC_ALL, 'de_DE.UTF-8')
-    except locale.Error:
-        try:
-            # Try shorter German locale
-            locale.setlocale(locale.LC_ALL, 'de_DE')
-        except locale.Error:
-            # Fall back to system default
-            locale.setlocale(locale.LC_ALL, '')
+from app.validation.validation import Validation, format_euro
 
 OPTIONAL_FIELDS = {
     'accommodation_name', 'accommodation_place', 'accommodation_costs', 'accommodation_link',
@@ -102,7 +84,7 @@ class StageValidation(Validation):
             stages_budget = budget + sum(other_costs.budget for other_costs in other_stages_costs if other_costs is not None)
             if stages_budget > journey_costs.budget:
                 max_available_money = journey_costs.budget - stages_budget + budget
-                max_available_money_str = locale.currency(max_available_money, grouping=True)
+                max_available_money_str = format_euro(max_available_money)
                 stage['budget']['errors'].append(f", Max available amount for journey: {max_available_money_str}")
                 stage['budget']['isValid'] = False
 

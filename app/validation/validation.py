@@ -10,6 +10,17 @@ class FormField(TypedDict):
   isValid: bool
 
 
+def format_euro(amount: float) -> str:
+  """
+  Formats an amount the German way, e.g. ``4300`` as ``"4.300,00 €"``.
+
+  Independent of the system locale: servers often only have the "C" locale,
+  in which ``locale.currency`` raises a ValueError.
+  """
+  formatted = f"{amount:,.2f}"  # 4,300.00
+  return formatted.replace(",", "_").replace(".", ",").replace("_", ".") + " €"
+
+
 class Validation:
   def __init__(self):
     self.error_list = []
