@@ -28,6 +28,9 @@ def create_app(config=None):
         SECRET_KEY=os.getenv("SECRET_KEY"),
         SQLALCHEMY_DATABASE_URI=os.getenv("SQLALCHEMY_DATABASE_URI"),
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
+        # Neon suspends an idle database after a few minutes and drops its connections:
+        # test each pooled connection before use and replace connections older than 5 minutes.
+        SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True, "pool_recycle": 300},
     )
 
     # Override configuration, e.g. during testing

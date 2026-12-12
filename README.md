@@ -472,6 +472,13 @@ of the start command:
 flask --app server:create_app db upgrade && gunicorn --bind 0.0.0.0:$PORT "server:create_app()"
 ```
 
+**Serverless PostgreSQL** (for example Neon) suspends an idle database after a few
+minutes and closes its connections. The app therefore tests every pooled
+connection before using it and replaces connections older than five minutes
+(`pool_pre_ping` and `pool_recycle` in `server.py`), so the first request after a
+pause does not fail. Use the connection string the provider shows, including
+`?sslmode=require`, as `SQLALCHEMY_DATABASE_URI`.
+
 ---
 
 ## Security Notes
