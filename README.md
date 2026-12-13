@@ -255,10 +255,16 @@ ruff check .
 
 GitHub Actions automatically executes code-quality checks and the automated test suite for repository changes.
 
-The test job passes. The Ruff job currently still fails on findings in older
-code (mostly broad `except Exception` blocks and dates without time zone);
-new and changed files are kept free of findings, and the cleanup is on the
-[roadmap](#maintenance).
+Ruff's version is pinned in `requirements-dev.txt`, so that a new Ruff release
+with additional rules cannot turn CI red without a code change. Upgrade it
+deliberately and fix the new findings in the same change.
+
+Routes catch unexpected errors and answer with a JSON error (usually 500). Each
+of these handlers logs the error with its traceback
+(`current_app.logger.exception`), so failures show up in the server log, e.g.
+in Render's log view. Helpers whose fallback value is the intended result (an
+unknown currency gets no exchange rate) are marked with `# noqa: BLE001` and a
+reason instead.
 
 This ensures that code quality checks and tests also pass in a clean environment independent of the local development setup.
 
@@ -557,10 +563,6 @@ The project is not currently operated as a production commercial service.
 ---
 
 ## Roadmap
-
-### Maintenance
-
-- [ ] Resolve the remaining Ruff findings (broad exception handling, time-zone-aware dates, mutable class defaults) so that CI passes again
 
 ### Planned: Offline Mode (frontend)
 

@@ -1,4 +1,4 @@
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
 from app.routes.route_protection import token_required
 from app.routes.util import calculate_time_zone_offset, get_local_currency
@@ -21,6 +21,7 @@ def get_user_data(current_user):
             user_time_zone_offset =  calculate_time_zone_offset(latitude, longitude)
             currencyInfo = get_local_currency(latitude, longitude)
         except Exception:
+            current_app.logger.exception("Unexpected error in get_user_data")
             # Failed to determine user location data, returning default values
             # return jsonify({'error': 'Failed to determine user location data'}), 500
             return jsonify({'userId' : current_user, 'offset': user_time_zone_offset, 'localCurrency': currencyInfo}), 200

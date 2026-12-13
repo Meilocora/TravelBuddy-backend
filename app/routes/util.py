@@ -3,6 +3,7 @@ from datetime import datetime
 import pytz
 from countryinfo import CountryInfo
 from currency_converter import CurrencyConverter
+from flask import current_app
 from geopy.geocoders import Nominatim
 from timezonefinder import TimezoneFinder
 
@@ -75,7 +76,6 @@ def calculate_journey_costs(journey_costs):
 
     journey_costs.spent_money = spent_money
     journey_costs.money_exceeded = journey_costs.spent_money > journey_costs.budget
-    return
 
 
 tf = TimezoneFinder()
@@ -85,11 +85,8 @@ def calculate_time_zone_offset(lat, lng):
     if not target_timezone_str:
         raise ValueError("Could not determine timezone for coordinates.")
     
-    target_tz = pytz.timezone(target_timezone_str)
-    now_utc = datetime.utcnow()
-    
-    # Get the offset of the target timezone from UTC at the current time
-    target_offset = target_tz.utcoffset(now_utc)
+    # The offset of the target timezone from UTC right now (it changes with daylight saving time)
+    target_offset = datetime.now(pytz.timezone(target_timezone_str)).utcoffset()
     
     diff_hours = target_offset.total_seconds() / 3600
 
@@ -110,7 +107,7 @@ def get_local_currency(lat, lng):
     try:
         country_info = CountryInfo(country_name)
         currency = country_info.currencies()[0]  # returns a list, take the first
-    except Exception:
+    except Exception:  # noqa: BLE001 - unknown country: no currency
         currency = None
 
     currency_info = get_currency_info(currency) if currency else {'code': None, 'name': None, 'symbol': None}
@@ -136,7 +133,7 @@ def get_currency_info(currency_code, locale_str='en_US'):
             'name': name,
             'symbol': symbol
         }
-    except Exception:
+    except Exception:  # noqa: BLE001 - unknown currency: use its code
         return {
             'code': currency_code,
             'name': currency_code,
@@ -178,6 +175,7 @@ def get_all_currencies(current_user):
         
         return currency_list
     except Exception:
+        current_app.logger.exception("Unexpected error in get_all_currencies")
         return None
 
 
@@ -185,7 +183,7 @@ def get_conversion_rate(currency_code, base_currency='EUR'):
     try:
         rate = c.convert(1, base_currency, currency_code)
         return rate
-    except Exception:
+    except Exception:  # noqa: BLE001 - unknown currency: no rate
         return None
 
 
@@ -199,7 +197,7 @@ def safe_countryinfo_attr(obj, attr, join=False):
             if join and isinstance(value, (list, tuple)):
                 return ', '.join(str(v) for v in value)
             return value
-    except Exception:
+    except Exception:  # noqa: BLE001 - missing attribute: no value
         return None
     return None
 

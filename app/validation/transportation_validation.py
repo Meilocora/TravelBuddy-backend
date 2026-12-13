@@ -18,6 +18,12 @@ except locale.Error:
             # Fall back to system default
             locale.setlocale(locale.LC_ALL, '')
 
+OPTIONAL_FIELDS = {
+    'transportation_costs', 'link', 'departure_latitude', 'departure_longitude',
+    'arrival_latitude', 'arrival_longitude', 'unconvertedAmount',
+}
+
+
 class TransportationValidation(Validation):
   def __init__(self):
     super().__init__()
@@ -28,10 +34,9 @@ class TransportationValidation(Validation):
         errors = False
             
         for key, value in transportation.items():
-            if key != 'transportation_costs' and key != 'link' and key != 'departure_latitude' and key != 'departure_longitude' and key != 'arrival_latitude' and key != 'arrival_longitude' and key != 'unconvertedAmount':
-                if value['value'] == "" or value['value'] == None:
-                    value['errors'].append('Input is required')
-                    transportation[key]['isValid'] = False
+            if key not in OPTIONAL_FIELDS and value['value'] in ("", None):
+                value['errors'].append('Input is required')
+                transportation[key]['isValid'] = False
                  
         type_val = TransportationValidation().validate_transportation_type(transportation['type']['value'])
         if type_val:

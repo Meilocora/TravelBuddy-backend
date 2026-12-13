@@ -1,4 +1,4 @@
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
 from app.models import Medium
 from app.routes.db_util import fetch_media
@@ -44,6 +44,7 @@ def add_media(current_user):
                 }), 404
                 
     except Exception:
+        current_app.logger.exception("Unexpected error in add_media")
         return jsonify({'error': 'Internal server error'}), 400
     
     try:
@@ -70,6 +71,7 @@ def add_media(current_user):
 
         return '', 201
     except Exception:
+        current_app.logger.exception("Unexpected error in add_media")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
     
@@ -124,6 +126,7 @@ def update_medium(current_user, mediumId):
             return jsonify({'error': 'Medium not found'}), 404
         
     except Exception:
+        current_app.logger.exception("Unexpected error in update_medium")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
 
@@ -148,6 +151,7 @@ def update_medium(current_user, mediumId):
                 
         return '', 200
     except Exception:
+        current_app.logger.exception("Unexpected error in update_medium")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
     
@@ -168,6 +172,7 @@ def delete_medium(current_user, mediumId):
         db.session.commit()
         return '', 200
     except Exception:
+        current_app.logger.exception("Unexpected error in delete_medium")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
     
@@ -238,5 +243,6 @@ def delete_media(current_user):
 
         return '', 200
     except Exception:
+        current_app.logger.exception("Unexpected error in delete_media")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500

@@ -1,7 +1,7 @@
 import re
 
 from countryinfo import CountryInfo
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
 from app.models import CustomCountry, Journey, PlaceToVisit
 from app.routes.resource_access import get_user_custom_country
@@ -29,6 +29,7 @@ def get_countries(current_user, country_name):
         
         return jsonify({'countries': countries_list}), 200
     except Exception:
+        current_app.logger.exception("Unexpected error in get_countries")
         db.session.rollback()
         return jsonify({
             "error": "Internal server error"
@@ -67,6 +68,7 @@ def get_custom_countries(current_user):
         
         return jsonify({'customCountries': response_custom_countries}), 200
     except Exception:
+        current_app.logger.exception("Unexpected error in get_custom_countries")
         db.session.rollback()
         return jsonify({
             "error": "Internal server error"
@@ -119,6 +121,7 @@ def create_custom_country(current_user):
         
         return jsonify({'customCountry': response_country}), 201
     except Exception:
+        current_app.logger.exception("Unexpected error in create_custom_country")
         db.session.rollback()
         return jsonify({
             "error": "Internal server error"
@@ -140,6 +143,7 @@ def update_country(current_user, customCountryId):
         
         country = request.get_json()
     except Exception:
+        current_app.logger.exception("Unexpected error in update_country")
         return jsonify({'error': 'Unknown error'}), 400
     
     # Convert list inputs to comma-separated strings
@@ -183,6 +187,7 @@ def update_country(current_user, customCountryId):
         
         return jsonify({'customCountry': response_country}), 200
     except Exception:
+        current_app.logger.exception("Unexpected error in update_country")
         db.session.rollback()
         return jsonify({
             "error": "Internal server error"
@@ -222,6 +227,7 @@ def delete_custom_country(current_user, customCountryId):
         db.session.commit()
         return jsonify({'countryName': countryName}), 200
     except Exception:
+        current_app.logger.exception("Unexpected error in delete_custom_country")
         db.session.rollback()
         return jsonify({
             "error": "Internal server error"

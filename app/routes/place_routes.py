@@ -1,7 +1,11 @@
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
 from app.models import CustomCountry, PlaceToVisit
-from app.routes.resource_access import get_user_custom_country, get_user_place, get_user_stage
+from app.routes.resource_access import (
+    get_user_custom_country,
+    get_user_place,
+    get_user_stage,
+)
 from app.routes.route_protection import token_required
 from app.validation.place_validation import PlaceValidation
 from db import db
@@ -33,6 +37,7 @@ def get_places(current_user):
             })    
         return jsonify({'places': places_list}), 200
     except Exception:
+        current_app.logger.exception("Unexpected error in get_places")
         db.session.rollback()
         return jsonify({
             "error": "Internal server error"
@@ -75,6 +80,7 @@ def get_places_by_country(current_user, stageId, countryName):
                     
         return jsonify({'places': places_list, 'countryId': country.id}), 200
     except Exception:
+        current_app.logger.exception("Unexpected error in get_places_by_country")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
     
@@ -99,6 +105,7 @@ def create_place(current_user):
                 "error": "Country not found"
             }), 404
     except Exception:
+        current_app.logger.exception("Unexpected error in create_place")
         return jsonify({'error': 'Unknown error'}), 400 
         
     response, isValid = PlaceValidation.validate_place(place=place)
@@ -138,6 +145,7 @@ def create_place(current_user):
         
         return jsonify({'place': response_place}), 201
     except Exception:
+        current_app.logger.exception("Unexpected error in create_place")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
     
@@ -156,6 +164,7 @@ def update_place(current_user, placeId):
         
         place = request.get_json()
     except Exception:
+        current_app.logger.exception("Unexpected error in update_place")
         return jsonify({'error': 'Unknown error'}), 400
     
     response, isValid = PlaceValidation.validate_place(place=place)
@@ -194,6 +203,7 @@ def update_place(current_user, placeId):
         
         return jsonify({'place': response_place}), 200
     except Exception:
+        current_app.logger.exception("Unexpected error in update_place")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
         
@@ -218,6 +228,7 @@ def toggle_favorite_place(current_user, placeId):
 
         return '', 200
     except Exception:
+        current_app.logger.exception("Unexpected error in toggle_favorite_place")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
     
@@ -263,6 +274,7 @@ def toggle_visited_place(current_user, placeId):
         
         return '', 200
     except Exception:
+        current_app.logger.exception("Unexpected error in toggle_visited_place")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
 
@@ -299,6 +311,7 @@ def delete_place(current_user, placeId):
         db.session.commit()
         return '', 200
     except Exception:
+        current_app.logger.exception("Unexpected error in delete_place")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
     
@@ -324,6 +337,7 @@ def add_stage_to_place(current_user, placeId, stageId):
 
         return '', 200
     except Exception:
+        current_app.logger.exception("Unexpected error in add_stage_to_place")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
     
@@ -347,5 +361,6 @@ def remove_stage_from_place(current_user, placeId, stageId):
 
         return '', 200
     except Exception:
+        current_app.logger.exception("Unexpected error in remove_stage_from_place")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500

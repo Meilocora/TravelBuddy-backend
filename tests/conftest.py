@@ -9,7 +9,7 @@ tests stay fully isolated from each other. No test ever touches a development
 or production database.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import jwt
 import pytest
@@ -159,7 +159,7 @@ def auth_header(app):
                 "user_id": user_id,
                 "username": f"test-user-{user_id}",
                 "type": "access",
-                "exp": datetime.now(timezone.utc) + timedelta(hours=1),
+                "exp": datetime.now(UTC) + timedelta(hours=1),
             },
             app.config["SECRET_KEY"],
             algorithm="HS256",
