@@ -569,10 +569,10 @@ The project is not currently operated as a production commercial service.
 Viewing the journey plans without internet, e.g. on a plane. Read-only: changes
 still need a connection, which avoids sync conflicts.
 
-- [ ] Cache the last successfully loaded journeys, stages, countries and places on the device
-- [ ] Show the cached data when offline, with a banner showing when it was loaded
-- [ ] Do not log the user out while offline, even if the access token has expired
-- [ ] Cache viewed media for offline viewing
+- [x] Cache the last successfully loaded journeys, stages, countries and places on the device
+- [x] Show the cached data when offline, with a banner showing when it was loaded
+- [x] Do not log the user out while offline, even if the access token has expired
+- [ ] Cache photos stored in the cloud for offline viewing
 - Limits: Google Maps needs a connection for map tiles and routes; offline it shows the markers without a map. Real offline maps would need a different map library.
 
 ### Planned: Place Suggestions
