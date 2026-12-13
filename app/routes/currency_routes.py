@@ -1,4 +1,4 @@
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
 from app.models import Currency
 from app.routes.resource_access import get_user_currency
@@ -14,6 +14,7 @@ def create_currency(current_user):
     try:
         currency = request.get_json()
     except Exception:
+        current_app.logger.exception("Unexpected error in create_currency")
         return jsonify({'error': 'Unknown error'}), 400 
         
     response, isValid = CurrencyValidation.validate_currency(currency=currency)
@@ -36,6 +37,7 @@ def create_currency(current_user):
         
         return '', 201
     except Exception:
+        current_app.logger.exception("Unexpected error in create_currency")
         db.session.rollback()
         return jsonify({
             "error": "Internal server error"
@@ -55,6 +57,7 @@ def update_currency(current_user, currencyId):
         
         currency = request.get_json()
     except Exception:
+        current_app.logger.exception("Unexpected error in update_currency")
         return jsonify({'error': 'Unknown error'}), 400
         
     response, isValid = CurrencyValidation.validate_currency(currency=currency)
@@ -75,6 +78,7 @@ def update_currency(current_user, currencyId):
         
         return '', 200
     except Exception:
+        current_app.logger.exception("Unexpected error in update_currency")
         db.session.rollback()
         return jsonify({
             "error": "Internal server error"
@@ -97,6 +101,7 @@ def delete_currency(current_user, currencyId):
         
         return '', 200
     except Exception:
+        current_app.logger.exception("Unexpected error in delete_currency")
         db.session.rollback()
         return jsonify({
             "error": "Internal server error"

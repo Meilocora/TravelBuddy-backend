@@ -8,7 +8,7 @@ Authorization tests.
   untouched.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import jwt
 import pytest
@@ -30,7 +30,7 @@ def _token(app, secret=None, algorithm="HS256", **claims):
     payload = {
         "user_id": 1,
         "type": "access",
-        "exp": datetime.now(timezone.utc) + timedelta(hours=1),
+        "exp": datetime.now(UTC) + timedelta(hours=1),
         **claims,
     }
     payload = {key: value for key, value in payload.items() if value is not None}
@@ -87,7 +87,7 @@ def test_malformed_authorization_header_is_rejected(client, authorization):
 
 def test_expired_token_is_rejected(client, app):
     """An expired token is rejected with a dedicated message."""
-    expired = datetime.now(timezone.utc) - timedelta(minutes=1)
+    expired = datetime.now(UTC) - timedelta(minutes=1)
 
     response = _get_protected(client, f"Bearer {_token(app, exp=expired)}")
 

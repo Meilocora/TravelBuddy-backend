@@ -11,10 +11,9 @@ class JourneyValidation(Validation):
         errors = False
       
         for key, value in journey.items():
-            if key != 'description' and key != 'scheduled_end_time':
-                if value['value'] == "" or value['value'] == None:
-                    value['errors'].append('Input is required')
-                    journey[key]['isValid'] = False
+            if key not in ('description', 'scheduled_end_time') and value['value'] in ("", None):
+                value['errors'].append('Input is required')
+                journey[key]['isValid'] = False
             
         if len(journey['countries']['value']) == 0:
               journey['countries']['errors'].append('At least one country is required')
@@ -63,10 +62,9 @@ class JourneyValidation(Validation):
           errors = False
         
           for key, value in journey.items():
-            if key != 'description'  and key != 'scheduled_end_time':
-                if value['value'] == "" or value['value'] == None:
-                    value['errors'].append('Input is required')
-                    journey[key]['isValid'] = False
+            if key not in ('description', 'scheduled_end_time') and value['value'] in ("", None):
+                value['errors'].append('Input is required')
+                journey[key]['isValid'] = False
             
             
           if len(journey['countries']['value']) == 0:

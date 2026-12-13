@@ -1,4 +1,4 @@
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
 from app.models import Costs, Journey, Spendings, Stage
 from app.routes.resource_access import get_user_spending, get_user_stage
@@ -31,6 +31,7 @@ def create_spending(current_user, stageId):
         journey_costs = db.session.execute(db.select(Costs).filter_by(journey_id=journey.id)).scalars().first()
          
     except Exception:
+        current_app.logger.exception("Unexpected error in create_spending")
         db.session.rollback()
         return jsonify({
             "error": "Internal server error"
@@ -63,6 +64,7 @@ def create_spending(current_user, stageId):
         
         return jsonify({'spending': response_spending, 'backendJourneyId': journey.id}), 201
     except Exception:
+        current_app.logger.exception("Unexpected error in create_spending")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
     
@@ -89,6 +91,7 @@ def update_spending(current_user, stageId, spendingId):
         journey_costs = db.session.execute(db.select(Costs).filter_by(journey_id=journey.id)).scalars().first()
          
     except Exception:
+        current_app.logger.exception("Unexpected error in update_spending")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
     
@@ -116,6 +119,7 @@ def update_spending(current_user, stageId, spendingId):
 
         return jsonify({'spending': response_spending, 'backendJourneyId': journey.id}), 200
     except Exception:
+        current_app.logger.exception("Unexpected error in update_spending")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
 
@@ -143,6 +147,7 @@ def delete_spending(current_user, spendingId):
         
         return jsonify({'backendJourneyId': journey.id}), 200
     except Exception:
+        current_app.logger.exception("Unexpected error in delete_spending")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
     

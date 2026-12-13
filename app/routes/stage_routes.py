@@ -1,4 +1,4 @@
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
 from app.models import Journey, Stage
 from app.routes.db_util import recalculate_stage_dates, serialize_stage
@@ -26,6 +26,7 @@ def create_stage(current_user, journeyId):
         db.session.rollback()
         return jsonify({'stageFormValues': error.form_values}), 400
     except Exception:
+        current_app.logger.exception("Unexpected error in create_stage")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
 
@@ -45,6 +46,7 @@ def update_stage(current_user, journeyId, stageId):
         db.session.rollback()
         return jsonify({'stageFormValues': error.form_values}), 400
     except Exception:
+        current_app.logger.exception("Unexpected error in update_stage")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
 
@@ -60,6 +62,7 @@ def delete_stage(current_user, stageId):
         db.session.rollback()
         return jsonify({'error': str(error)}), 404
     except Exception:
+        current_app.logger.exception("Unexpected error in delete_stage")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
 
@@ -94,5 +97,6 @@ def swap_stages(current_user):
         db.session.commit()
         return '', 200
     except Exception:
+        current_app.logger.exception("Unexpected error in swap_stages")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500

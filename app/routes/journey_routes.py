@@ -1,5 +1,5 @@
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
 from app.models import Costs, Spendings, Stage
 from app.routes.db_util import fetch_journeys
@@ -28,6 +28,7 @@ def create_journey(current_user):
     try:
         journey = request.get_json()
     except Exception:
+        current_app.logger.exception("Unexpected error in create_journey")
         return jsonify({'error': 'Unknown error'}), 400
 
     try:
@@ -37,6 +38,7 @@ def create_journey(current_user):
         db.session.rollback()
         return jsonify({'journeyFormValues': error.form_values}), 400
     except Exception:
+        current_app.logger.exception("Unexpected error in create_journey")
         db.session.rollback()
         return jsonify({
             "error": "Internal server error"
@@ -76,6 +78,7 @@ def update_journey(current_user, journeyId):
         # The frontend expects invalid form values with status 200 on update
         return jsonify({'journeyFormValues': error.form_values}), 200
     except Exception:
+        current_app.logger.exception("Unexpected error in update_journey")
         db.session.rollback()
         return jsonify({
             "error": "Internal server error"
@@ -121,6 +124,7 @@ def delete_journey(current_user, journeyId):
         db.session.rollback()
         return jsonify({'error': str(error)}), 404
     except Exception:
+        current_app.logger.exception("Unexpected error in delete_journey")
         db.session.rollback()
         return jsonify({
             "error": "Internal server error"

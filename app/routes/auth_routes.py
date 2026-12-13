@@ -4,7 +4,7 @@ import os
 import bcrypt
 import jwt
 from dotenv import load_dotenv
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
 from app.models import User
 from app.routes.route_protection import token_required
@@ -27,7 +27,7 @@ def create_access_token(user):
         "username": user.username,
         "type": "access",
         "exp": datetime.datetime.now(
-            datetime.timezone.utc
+            datetime.UTC
         ) + datetime.timedelta(hours=TOKEN_DURATION)
     }, SECRET_KEY, algorithm="HS256")
 
@@ -38,7 +38,7 @@ def create_refresh_token(user):
         "username": user.username,
         "type": "refresh",
         "exp": datetime.datetime.now(
-            datetime.timezone.utc
+            datetime.UTC
         ) + datetime.timedelta(days=REFRESHTOKEN_DURATION)
     }, SECRET_KEY, algorithm="HS256")
 
@@ -56,6 +56,7 @@ def login():
         else:
             return jsonify({'error': 'Invalid credentials'}), 401
     except Exception:
+        current_app.logger.exception("Unexpected error in login")
         db.session.rollback()
         
         return jsonify({
@@ -68,6 +69,7 @@ def register():
     try:
         signUpData = request.get_json()
     except Exception:
+        current_app.logger.exception("Unexpected error in register")
         return jsonify({'error': 'Unknown error'}), 400
         
     response, isValid = AuthValidation.validate_signUp(signUpData=signUpData)
@@ -107,6 +109,7 @@ def register():
         
         return jsonify({'token': token, 'refreshToken': refresh_token}), 201
     except Exception:
+        current_app.logger.exception("Unexpected error in register")
         return jsonify({'error': 'Internal server error'}), 500
   
 
@@ -139,6 +142,7 @@ def refresh_token():
 
         return jsonify({'newToken': new_token, 'newRefreshToken': new_refresh_token}), 200
     except Exception:
+        current_app.logger.exception("Unexpected error in refresh_token")
         return jsonify({'error': 'Internal server error'}), 500
  
  
@@ -160,6 +164,7 @@ def change_username(current_user):
         nameFormValues = request.get_json()
         currentUserData = db.get_or_404(User, current_user)
     except Exception:
+        current_app.logger.exception("Unexpected error in change_username")
         return jsonify({'error': 'Unknown error'}), 400
         
     response, isValid = AuthValidation.validate_change_username(nameChangeData=nameFormValues, currentUserData=currentUserData)
@@ -174,6 +179,7 @@ def change_username(current_user):
         ))
         db.session.commit()
     except Exception:
+        current_app.logger.exception("Unexpected error in change_username")
         return jsonify({'error': 'Internal server error'}), 500
     else:
         return jsonify({'newUsername': nameFormValues['newUsername']['value']}), 200
@@ -187,6 +193,7 @@ def change_password(current_user):
         currentUserData = User.query.filter_by(id=current_user).first()
         
     except Exception:
+        current_app.logger.exception("Unexpected error in change_password")
         return jsonify({'error': 'Unknown error'}), 400
 
     response, isValid = AuthValidation.validate_change_password(passwordChangeData=passwordFormValues, currentUserData=currentUserData)
@@ -204,6 +211,7 @@ def change_password(current_user):
         ))
         db.session.commit()
     except Exception:
+        current_app.logger.exception("Unexpected error in change_password")
         return jsonify({'error': 'Internal server error'}), 500
     else:
         return '', 200

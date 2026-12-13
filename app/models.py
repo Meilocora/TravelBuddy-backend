@@ -1,4 +1,6 @@
 from datetime import datetime
+from typing import ClassVar
+
 from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -7,7 +9,7 @@ from db import BaseModel
 
 class User(BaseModel):
     __tablename__ = 'users'
-    __table_args__ = {'extend_existing': True}
+    __table_args__: ClassVar[dict] = {'extend_existing': True}
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     username: Mapped[str] = mapped_column(String, unique=True, nullable=False)
@@ -23,7 +25,7 @@ class User(BaseModel):
 
 class Journey(BaseModel):
     __tablename__ = 'journeys'
-    __table_args__ = {'extend_existing': True}
+    __table_args__: ClassVar[dict] = {'extend_existing': True}
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String, unique=True, nullable=False)
@@ -52,7 +54,7 @@ class Journey(BaseModel):
 
 class CustomCountry(BaseModel):
     __tablename__ = 'custom_countries'
-    __table_args__ = {'extend_existing': True}
+    __table_args__: ClassVar[dict] = {'extend_existing': True}
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String, nullable=False)
@@ -87,7 +89,7 @@ class CustomCountry(BaseModel):
 # join table for many-to-many relationship between journeys and custom_countries
 class JourneysCustomCountriesLink(BaseModel):
     __tablename__ = 'journeys_custom_countries'
-    __table_args__ = {'extend_existing': True}
+    __table_args__: ClassVar[dict] = {'extend_existing': True}
 
     journey_id: Mapped[int] = mapped_column(Integer, ForeignKey('journeys.id'), primary_key=True)
     custom_country_id: Mapped[int] = mapped_column(Integer, ForeignKey('custom_countries.id'), primary_key=True)
@@ -100,7 +102,7 @@ class Stage(BaseModel):
     start date. ``country`` is one of the journey's countries.
     """
     __tablename__ = 'stages'
-    __table_args__ = {'extend_existing': True}
+    __table_args__: ClassVar[dict] = {'extend_existing': True}
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     title: Mapped[str] = mapped_column(String(50), nullable=False)
@@ -133,7 +135,7 @@ class Stage(BaseModel):
 
 class Costs(BaseModel):
     __tablename__ = 'costs'
-    __table_args__ = {'extend_existing': True}
+    __table_args__: ClassVar[dict] = {'extend_existing': True}
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     budget: Mapped[float] = mapped_column(Float, nullable=False)
@@ -154,7 +156,7 @@ class Costs(BaseModel):
 
 class Spendings(BaseModel):
     __tablename__ = 'spendings'
-    __table_args__ = {'extend_existing': True}
+    __table_args__: ClassVar[dict] = {'extend_existing': True}
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String, nullable=False)
@@ -171,7 +173,7 @@ class Spendings(BaseModel):
 
 class Transportation(BaseModel):
     __tablename__ = 'transportations'
-    __table_args__ = {'extend_existing': True}
+    __table_args__: ClassVar[dict] = {'extend_existing': True}
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     type: Mapped[str] = mapped_column(String, nullable=False)
@@ -194,7 +196,7 @@ class Transportation(BaseModel):
 
 class Accommodation(BaseModel):
     __tablename__ = 'accommodations'
-    __table_args__ = {'extend_existing': True}
+    __table_args__: ClassVar[dict] = {'extend_existing': True}
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     latitude: Mapped[float] = mapped_column(Float, nullable=True)
@@ -212,7 +214,7 @@ class Accommodation(BaseModel):
 
 class Activity(BaseModel):
     __tablename__ = 'activities'
-    __table_args__ = {'extend_existing': True}
+    __table_args__: ClassVar[dict] = {'extend_existing': True}
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String, nullable=False)
@@ -232,7 +234,7 @@ class Activity(BaseModel):
 
 class PlaceToVisit(BaseModel):
     __tablename__ = 'places_to_visit'
-    __table_args__ = {'extend_existing': True}
+    __table_args__: ClassVar[dict] = {'extend_existing': True}
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String, nullable=False)
@@ -262,14 +264,14 @@ class PlaceToVisit(BaseModel):
     
 class StagesPlacesToVisitLink(BaseModel):
     __tablename__ = 'stages_places_to_visit'
-    __table_args__ = {'extend_existing': True}
+    __table_args__: ClassVar[dict] = {'extend_existing': True}
 
     stage_id: Mapped[int] = mapped_column(Integer, ForeignKey('stages.id', ondelete='CASCADE'), primary_key=True)
     place_to_visit_id: Mapped[int] = mapped_column(Integer, ForeignKey('places_to_visit.id', ondelete='CASCADE'), primary_key=True)
     
 class Medium(BaseModel):
     __tablename__ = 'media'
-    __table_args__ = {'extend_existing': True}
+    __table_args__: ClassVar[dict] = {'extend_existing': True}
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     medium_type: Mapped[str] = mapped_column(String, nullable=False)
@@ -296,7 +298,7 @@ class Medium(BaseModel):
 
 class Currency(BaseModel):
     __tablename__ = 'currencies'
-    __table_args__ = {'extend_existing': True}
+    __table_args__: ClassVar[dict] = {'extend_existing': True}
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     code: Mapped[str] = mapped_column(String, nullable=False)

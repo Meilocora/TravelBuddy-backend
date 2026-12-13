@@ -1,4 +1,4 @@
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
 from app.models import Costs, Transportation
 from app.routes.db_util import serialize_transportation
@@ -59,6 +59,7 @@ def create_transportation(current_user, stageId):
             'backendJourneyId': stage.journey_id,
         }), 201
     except Exception:
+        current_app.logger.exception("Unexpected error in create_transportation")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
 
@@ -88,6 +89,7 @@ def update_transportation(current_user, stageId, transportationId):
             'backendJourneyId': journey_id,
         }), 200
     except Exception:
+        current_app.logger.exception("Unexpected error in update_transportation")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
 
@@ -108,5 +110,6 @@ def delete_transportation(current_user, transportationId):
         db.session.commit()
         return jsonify({'backendJourneyId': journey_id}), 200
     except Exception:
+        current_app.logger.exception("Unexpected error in delete_transportation")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500

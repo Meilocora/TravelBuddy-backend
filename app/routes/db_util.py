@@ -1,5 +1,7 @@
 from datetime import timedelta
 
+from flask import current_app
+
 from app.models import (
     Accommodation,
     Activity,
@@ -66,6 +68,7 @@ def fetch_journeys(current_user):
         
         return journeys_list
     except Exception:
+        current_app.logger.exception("Unexpected error in fetch_journeys")
         return None
 
 
@@ -112,6 +115,7 @@ def fetch_custom_countries(current_user, journeyId):
         
         return response_custom_countries
     except Exception:
+        current_app.logger.exception("Unexpected error in fetch_custom_countries")
         return None
 
 
@@ -192,6 +196,7 @@ def fetch_stages(current_user, journeyId):
         ).scalars().all()
         return [serialize_stage(current_user, stage) for stage in stages]
     except Exception:
+        current_app.logger.exception("Unexpected error in fetch_stages")
         return None
 
 
@@ -223,6 +228,7 @@ def fetch_custom_country(current_user, countryName):
         
         return response_custom_country
     except Exception:
+        current_app.logger.exception("Unexpected error in fetch_custom_country")
         return None
       
       
@@ -234,9 +240,8 @@ def adjust_stages_orders(other_stages, new_order, old_order=None):
         elif old_order < new_order:
             if stage.position > old_order and stage.position <= new_order:
                 stage.position = stage.position - 1
-        elif old_order > new_order:
-            if stage.position < old_order and stage.position >= new_order:
-                stage.position = stage.position + 1
+        elif old_order > new_order and new_order <= stage.position < old_order:
+            stage.position = stage.position + 1
       
 def recalculate_stage_dates(journey):
     """
@@ -296,4 +301,5 @@ def fetch_media(current_user, storage_type):
         
         return media_list
     except Exception:
+        current_app.logger.exception("Unexpected error in fetch_media")
         return None

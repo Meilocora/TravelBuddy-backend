@@ -172,6 +172,22 @@ def test_create_journey_commit_error_returns_500(client, auth_header, route_grap
     assert response.status_code == 500
 
 
+def test_unexpected_errors_are_logged_with_traceback(client, auth_header, route_graph_data, monkeypatch, caplog):
+    """A 500 is logged with its traceback, so it shows up in the server log (e.g. on Render)."""
+    monkeypatch.setattr(f"{SERVICE}.JourneyValidation.validate_journey", stub_validation(True))
+    monkeypatch.setattr(f"{ROUTES}.db.session.commit", raise_error)
+
+    with caplog.at_level("ERROR"):
+        client.post(
+            "/journey/create-journey",
+            json=_journey_payload(),
+            headers=auth_header(route_graph_data["user_id"]),
+        )
+
+    record = next(r for r in caplog.records if r.getMessage() == "Unexpected error in create_journey")
+    assert record.exc_info is not None
+
+
 # ---------------------------------------------------------------------------
 # POST /journey/update-journey/<journey_id>
 # ---------------------------------------------------------------------------

@@ -30,6 +30,7 @@ def create_activity(current_user, stageId):
         journey_costs = db.session.execute(db.select(Costs).filter_by(journey_id=journey.id)).scalars().first()
          
     except Exception:
+        current_app.logger.exception("Unexpected error in create_activity")
         return jsonify({'error': 'Unknown error'}), 400 
     
     response, isValid = ActivityValidation.validate_activity(activity)
@@ -98,6 +99,7 @@ def update_activity(current_user, stageId, activityId):
         journey_costs = db.session.execute(db.select(Costs).filter_by(journey_id=journey.id)).scalars().first()
          
     except Exception:
+        current_app.logger.exception("Unexpected error in update_activity")
         return jsonify({'error': 'Unknown error'}), 400 
     
     response, isValid = ActivityValidation.validate_activity(new_activity)
