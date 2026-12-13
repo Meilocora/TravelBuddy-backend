@@ -44,12 +44,12 @@ Creating, updating and deleting journeys and stages goes through a **service lay
 | **ORM**             | SQLAlchemy 2 / Flask-SQLAlchemy                       |
 | **API**             | REST / JSON                                           |
 | **Authentication**  | JWT access & refresh tokens (PyJWT), bcrypt           |
-| **Database**        | PostgreSQL (Docker), SQLite (tests)                   |
+| **Database**        | PostgreSQL (Neon in production, Docker locally), SQLite (tests) |
 | **Geo & Currency**  | geopy, timezonefinder, countryinfo, CurrencyConverter |
 | **Testing**         | pytest, pytest-cov                                    |
 | **Static Analysis** | Ruff                                                  |
 | **CI**              | GitHub Actions                                        |
-| **Deployment**      | Docker, Docker Compose, Gunicorn                      |
+| **Deployment**      | Render (Gunicorn), Docker Compose locally             |
 | **Configuration**   | python-dotenv                                         |
 
 ---
@@ -254,6 +254,11 @@ ruff check .
 ```
 
 GitHub Actions automatically executes code-quality checks and the automated test suite for repository changes.
+
+The test job passes. The Ruff job currently still fails on findings in older
+code (mostly broad `except Exception` blocks and dates without time zone);
+new and changed files are kept free of findings, and the cleanup is on the
+[roadmap](#maintenance).
 
 This ensures that code quality checks and tests also pass in a clean environment independent of the local development setup.
 
@@ -464,20 +469,61 @@ before; resolve them with a new migration. Migration `0003` does this for the
 production database, whose `media` table had been changed by hand. Before
 `0002` and `0003` have run, `db check` on production reports these differences.
 
-**Hosting without the Dockerfile or Procfile** (for example Render's native
-Python runtime) does not apply migrations by itself. Put the upgrade in front
-of the start command:
+---
+
+## Deployment
+
+Production runs on two free plans:
+
+| Part | Service | Notes |
+| ---- | ------- | ----- |
+| API | [Render](https://render.com) web service, native Python runtime | Deploys `main`; free plan sleeps after 15 minutes without requests |
+| Database | [Neon](https://neon.tech) PostgreSQL 16 | Direct connection (not the pooled one); suspends after 5 minutes without queries |
+
+After a pause, the first request wakes up both services and can take up to
+about a minute; later requests are fast. Choose the Neon region close to the
+Render region, as every query crosses between the two.
+
+**Render settings**
+
+| Setting | Value |
+| ------- | ----- |
+| Build command | `pip install -r requirements.txt` |
+| Start command | `flask --app server:create_app db upgrade && gunicorn --bind 0.0.0.0:$PORT "server:create_app()"` |
+| Environment | `SQLALCHEMY_DATABASE_URI` (Neon connection string including `?sslmode=require`), `SECRET_KEY`, `GOOGLE_API_KEY` |
+
+The native runtime ignores the `Dockerfile` and `Procfile`, so the start
+command applies pending [migrations](#database-migrations) itself before
+Gunicorn starts. If a migration fails, Gunicorn does not start and the previous
+deploy stays online; PostgreSQL rolls the failed migration back. A deploy
+without new migrations logs `Context impl PostgresqlImpl` and no
+`Running upgrade` line.
+
+If Render's auto-deploy is set to wait for CI checks, a failing check (see
+[Code Quality](#code-quality--continuous-integration)) holds back the deploy;
+trigger it with *Manual Deploy* or set auto-deploy to *On Commit*.
+
+**Idle database connections:** Neon closes the connections of a suspended
+database. The app therefore tests every pooled connection before using it and
+replaces connections older than five minutes (`pool_pre_ping` and
+`pool_recycle` in `server.py`), so the first request after a pause does not
+fail.
+
+**Moving the data to another PostgreSQL database** (as done from Render
+PostgreSQL to Neon in December 2026): stop changing data in the app, then dump
+and restore with a PostgreSQL client of the server's major version, for example
+through Docker:
 
 ```bash
-flask --app server:create_app db upgrade && gunicorn --bind 0.0.0.0:$PORT "server:create_app()"
+docker run --rm -v "C:\backup:/backup" postgres:16 pg_dump -Fc --no-owner --no-acl -d "<old URL>" -f /backup/travelbuddy.dump
+docker run --rm -v "C:\backup:/backup" postgres:16 pg_restore --no-owner --no-acl -d "<new URL>" /backup/travelbuddy.dump
 ```
 
-**Serverless PostgreSQL** (for example Neon) suspends an idle database after a few
-minutes and closes its connections. The app therefore tests every pooled
-connection before using it and replaces connections older than five minutes
-(`pool_pre_ping` and `pool_recycle` in `server.py`), so the first request after a
-pause does not fail. Use the connection string the provider shows, including
-`?sslmode=require`, as `SQLALCHEMY_DATABASE_URI`.
+`--no-owner --no-acl` leaves out the old provider's database roles. In Git Bash,
+prefix both commands with `MSYS_NO_PATHCONV=1`; otherwise Git Bash rewrites
+`/backup/...` into a Windows path. Compare the row counts and the revision in
+`alembic_version` in both databases, then point `SQLALCHEMY_DATABASE_URI` to
+the new database. Keep dumps outside the repository: they contain user data.
 
 ---
 
@@ -511,6 +557,46 @@ The project is not currently operated as a production commercial service.
 ---
 
 ## Roadmap
+
+### Maintenance
+
+- [ ] Resolve the remaining Ruff findings (broad exception handling, time-zone-aware dates, mutable class defaults) so that CI passes again
+
+### Planned: Offline Mode (frontend)
+
+Viewing the journey plans without internet, e.g. on a plane. Read-only: changes
+still need a connection, which avoids sync conflicts.
+
+- [ ] Cache the last successfully loaded journeys, stages, countries and places on the device
+- [ ] Show the cached data when offline, with a banner showing when it was loaded
+- [ ] Do not log the user out while offline, even if the access token has expired
+- [ ] Cache viewed media for offline viewing
+- Limits: Google Maps needs a connection for map tiles and routes; offline it shows the markers without a map. Real offline maps would need a different map library.
+
+### Planned: Place Suggestions
+
+The app suggests places worth visiting in a country (sights, well-known
+restaurants). The user only confirms the suggestions; confirmed places are
+saved as places to visit and linked to the country automatically.
+
+- **Suggestions are a draft:** nothing is saved until the user confirms; the user can accept single suggestions.
+- **Facts from a places API, not from the LLM:** places, coordinates and links come from a places API (Google Places, Foursquare or OpenStreetMap); the model at most ranks and describes them.
+- **No duplicates:** suggestions that match an existing place of the country are left out.
+
+- [ ] Endpoint returning suggestions for a country, with name, category, description, coordinates and link
+- [ ] Endpoint that saves the confirmed suggestions as places to visit of the country in one transaction
+- [ ] Suggestion list with confirm buttons (frontend)
+- [ ] Per-user limits and caching within the provider's terms
+
+The places integration is shared with the Daily Travel Briefing below.
+
+### Planned: Booking.com Integration
+
+Accommodations (and possibly flights) are booked on Booking.com.
+
+- [ ] "Search on Booking.com" button on a stage: opens the Booking.com search prefilled with the stage's place and its arrival and departure day as check-in and check-out (shared travel days match Booking.com's dates exactly); needs no API access
+- [ ] Optionally the same for flights between consecutive stages
+- [ ] Later, if approved as an affiliate partner: search and show hotel offers in the app through Booking.com's partner API. The API is only available to approved partners; check the terms first.
 
 ### Planned: Daily Travel Briefing
 
