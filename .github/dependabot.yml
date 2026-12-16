@@ -56,3 +56,9 @@ updates:
       interval: "monthly"
     commit-message:
       prefix: "chore(docker)"
+    ignore:
+      # The Python version is raised by hand, together with .python-version and the CI
+      - dependency-name: "python"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"

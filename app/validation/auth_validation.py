@@ -1,6 +1,5 @@
-import bcrypt
-
 from app.models import User
+from app.passwords import check_password
 from app.validation.validation import Validation
 
 
@@ -74,7 +73,7 @@ class AuthValidation(Validation):
             nameChangeData['newUsername']['errors'].append(f", {userNameInvalid}")
             nameChangeData['newUsername']['isValid'] = False
             
-        passwordValid = bcrypt.checkpw(nameChangeData['password']['value'].encode('utf-8'), currentUserData.password.encode('utf-8'))
+        passwordValid = check_password(nameChangeData['password']['value'], currentUserData.password)
         if not passwordValid:
             nameChangeData['password']['errors'].append("Password is incorrect")
             nameChangeData['password']['isValid'] = False
@@ -113,10 +112,7 @@ class AuthValidation(Validation):
         #     passwordChangeData['newPassword']['errors'] += passwordInvalid.split(', ')
         #     passwordChangeData['newPassword']['isValid'] = False        
        
-        stored_hash = currentUserData.password
-        if isinstance(stored_hash, str):
-            stored_hash = stored_hash.encode('utf-8')
-        passwordValid = bcrypt.checkpw(passwordChangeData['oldPassword']['value'].encode('utf-8'), stored_hash)
+        passwordValid = check_password(passwordChangeData['oldPassword']['value'], currentUserData.password)
        
         if not passwordValid:
             passwordChangeData['oldPassword']['errors'].append("Password is incorrect")
