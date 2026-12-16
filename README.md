@@ -596,7 +596,7 @@ The places integration is shared with the Daily Travel Briefing below.
 
 Accommodations (and possibly flights) are booked on Booking.com.
 
-- [ ] "Search on Booking.com" button on a stage: opens the Booking.com search prefilled with the stage's place and its arrival and departure day as check-in and check-out (shared travel days match Booking.com's dates exactly); needs no API access
+- [x] "Search on Booking.com" button on a stage: opens the Booking.com search prefilled with the stage's place and its arrival and departure day as check-in and check-out (shared travel days match Booking.com's dates exactly); needs no API access
 - [ ] Optionally the same for flights between consecutive stages
 - [ ] Later, if approved as an affiliate partner: search and show hotel offers in the app through Booking.com's partner API. The API is only available to approved partners; check the terms first.
 
