@@ -1,6 +1,6 @@
 alembic==1.20.1
 babel==2.19.0
-bcrypt==5.0.0
+bcrypt==5.1.0
 blinker==1.9.0
 cffi==1.17.1
 click==8.5.1
@@ -21,12 +21,12 @@ Jinja2==3.1.6
 Mako==1.4.3
 MarkupSafe==3.0.4
 numpy==2.5.5
-packaging==26.3
+packaging==26.4
 psycopg2-binary==2.9.13
 pycparser==2.23
 PyJWT==2.15.1
 python-dotenv==1.2.4
-pytz==2026.5
+pytz==2026.6
 SQLAlchemy==2.1.10
 timezonefinder==6.5.9
 typing_extensions==4.16.0
