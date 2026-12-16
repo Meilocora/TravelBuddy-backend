@@ -20,6 +20,20 @@ from db import db, migrate
 load_dotenv()
 
 
+def use_psycopg2(database_uri):
+    """
+    Names the psycopg2 driver in PostgreSQL URLs without a driver.
+
+    Neon and Render hand out ``postgresql://`` URLs (or the old ``postgres://``).
+    SQLAlchemy 2.1 looks for psycopg 3 there, but this app installs psycopg2.
+    """
+    if database_uri:
+        for prefix in ("postgresql://", "postgres://"):
+            if database_uri.startswith(prefix):
+                return "postgresql+psycopg2://" + database_uri.removeprefix(prefix)
+    return database_uri
+
+
 def create_app(config=None):
     app = Flask(__name__)
 
@@ -36,6 +50,8 @@ def create_app(config=None):
     # Override configuration, e.g. during testing
     if config is not None:
         app.config.update(config)
+
+    app.config["SQLALCHEMY_DATABASE_URI"] = use_psycopg2(app.config["SQLALCHEMY_DATABASE_URI"])
 
     # Extensions
     db.init_app(app)

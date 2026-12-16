@@ -11,6 +11,7 @@ import jwt
 from helpers import field, raise_error, stub_validation
 
 from app.models import User
+from app.passwords import check_password
 from db import db
 
 AUTH_VALIDATION = "app.routes.auth_routes.AuthValidation"
@@ -263,6 +264,21 @@ def test_change_password_success(client, auth_header, route_graph_data, monkeypa
     )
 
     assert response.status_code == 200
+
+
+def test_changed_password_is_stored_as_text(client, auth_header, route_graph_data, monkeypatch):
+    """PostgreSQL turns a hash stored as bytes into a hex string, which locks the user out."""
+    monkeypatch.setattr(f"{AUTH_VALIDATION}.validate_change_password", stub_validation(True))
+
+    client.post(
+        "/auth/change-password",
+        json=_change_password_payload(),
+        headers=auth_header(route_graph_data["user_id"]),
+    )
+
+    stored_hash = db.session.get(User, route_graph_data["user_id"], populate_existing=True).password
+    assert isinstance(stored_hash, str)
+    assert check_password("NewSecret1!", stored_hash)
 
 
 def test_change_password_validation_fail(client, auth_header, route_graph_data, monkeypatch):

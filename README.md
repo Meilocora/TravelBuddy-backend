@@ -498,6 +498,14 @@ Render region, as every query crosses between the two.
 | Start command | `flask --app server:create_app db upgrade && gunicorn --bind 0.0.0.0:$PORT "server:create_app()"` |
 | Environment | `SQLALCHEMY_DATABASE_URI` (Neon connection string including `?sslmode=require`), `SECRET_KEY`, `GOOGLE_API_KEY` |
 
+`.python-version` sets the Python version on Render (a `PYTHON_VERSION`
+environment variable would override it). To raise it, change `.python-version`,
+the `Dockerfile` and the CI workflow together; Dependabot leaves it alone.
+
+The connection string can be pasted as Neon shows it: `server.py` adds the
+installed driver (`postgresql+psycopg2://`), because SQLAlchemy 2.1 would
+otherwise look for psycopg 3.
+
 The native runtime ignores the `Dockerfile` and `Procfile`, so the start
 command applies pending [migrations](#database-migrations) itself before
 Gunicorn starts. If a migration fails, Gunicorn does not start and the previous

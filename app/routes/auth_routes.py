@@ -1,12 +1,12 @@
 import datetime
 import os
 
-import bcrypt
 import jwt
 from dotenv import load_dotenv
 from flask import Blueprint, current_app, jsonify, request
 
 from app.models import User
+from app.passwords import check_password, hash_password
 from app.routes.route_protection import token_required
 from app.validation.auth_validation import AuthValidation
 from db import db
@@ -49,7 +49,7 @@ def login():
         loginData = request.get_json()
         user = User.query.filter_by(email=loginData['email']['value']).first()
         
-        if user and bcrypt.checkpw(loginData['password']['value'].encode('utf-8'), user.password.encode('utf-8')):
+        if user and check_password(loginData['password']['value'], user.password):
             token = create_access_token(user)
             refresh_token = create_refresh_token(user)
             return jsonify({'token': token, 'refreshToken': refresh_token}), 200
@@ -91,14 +91,14 @@ def register():
         return jsonify({'authFormValues': response}), 400
     
     # Hash the password
-    hashed_password = bcrypt.hashpw(signUpData['password']['value'].encode('utf-8'), bcrypt.gensalt())
+    hashed_password = hash_password(signUpData['password']['value'])
 
     # Add user to database
     try:
         new_user = User(
             username=signUpData['username']['value'],
             email=signUpData['email']['value'],
-            password=hashed_password.decode('utf-8')
+            password=hashed_password
         )
         db.session.add(new_user)
         db.session.commit()
@@ -203,7 +203,7 @@ def change_password(current_user):
 
     try:
         # Hash the password
-        hashed_password = bcrypt.hashpw(passwordFormValues['newPassword']['value'].encode('utf-8'), bcrypt.gensalt())
+        hashed_password = hash_password(passwordFormValues['newPassword']['value'])
 
         # Update the user data
         db.session.execute(db.update(User).where(User.id == current_user).values(
