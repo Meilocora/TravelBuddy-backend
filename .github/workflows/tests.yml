@@ -53,3 +53,49 @@ jobs:
       - name: Run tests
         run: |
           python -m pytest -v --cov=app --cov-report=term-missing
+
+  tests-postgres:
+    name: Pytest (PostgreSQL)
+    runs-on: ubuntu-latest
+
+    # Production runs on PostgreSQL; SQLite alone missed type and driver issues
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: travelbuddy
+          POSTGRES_PASSWORD: travelbuddy
+          POSTGRES_DB: tests
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      TEST_DATABASE_URI: postgresql://travelbuddy:travelbuddy@localhost:5432/tests
+      MIGRATION_TEST_DATABASE_URI: postgresql://travelbuddy:travelbuddy@localhost:5432/migrations
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      # The migration tests drop their schema, so they get a database of their own
+      - name: Create migration test database
+        run: PGPASSWORD=travelbuddy psql -h localhost -U travelbuddy -d tests -c "CREATE DATABASE migrations"
+
+      - name: Run tests
+        run: python -m pytest -v -rs

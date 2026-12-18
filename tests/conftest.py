@@ -7,8 +7,15 @@ database schema, on the other hand, is created and dropped for every single
 test, so each test still starts with an empty in-memory SQLite database and
 tests stay fully isolated from each other. No test ever touches a development
 or production database.
+
+To run the tests on PostgreSQL like production (the CI does both), point
+``TEST_DATABASE_URI`` to an empty, disposable database. Every test creates and
+drops all tables in it:
+
+    TEST_DATABASE_URI=postgresql://user:pw@localhost:5432/scratch python -m pytest
 """
 
+import os
 from datetime import UTC, datetime, timedelta
 
 import jwt
@@ -34,6 +41,9 @@ from app.models import (
 from db import db
 from server import create_app
 
+# Unset: in-memory SQLite. Set: a disposable PostgreSQL database.
+TEST_DATABASE_URI = os.getenv("TEST_DATABASE_URI")
+
 TEST_SECRET_KEY = "travelbuddy-test-secret-key-for-hs256-and-hs512-tokens-0123456789"
 
 START = datetime(2026, 9, 1, 8, 0)
@@ -56,6 +66,28 @@ def _enable_foreign_keys(dbapi_connection, _connection_record):
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA foreign_keys=ON")
     cursor.close()
+
+
+_SQLITE_CONFIG = {
+    # "sqlite://" without a file path means: in-memory database.
+    # Nothing is written to disk, which makes setup/teardown fast.
+    "SQLALCHEMY_DATABASE_URI": "sqlite://",
+    "SQLALCHEMY_ENGINE_OPTIONS": {
+        # An in-memory SQLite database only exists inside the single
+        # connection that created it; every new connection would get
+        # its own, empty database. SQLAlchemy's default pool may open
+        # several connections, so the tables created by
+        # ``db.create_all()`` could be missing in the connection a
+        # request later uses. ``StaticPool`` always hands out the same
+        # one connection, so the fixtures, the test code and the
+        # requests sent through the test client all share one database.
+        "poolclass": StaticPool,
+        # SQLite refuses by default to use a connection in a thread
+        # other than the one that created it. Because StaticPool reuses
+        # the one connection everywhere, this check must be disabled.
+        "connect_args": {"check_same_thread": False},
+    },
+}
 
 
 @pytest.fixture(scope="session")
@@ -81,35 +113,24 @@ def flask_app():
         # while the token check uses app.config. Align both for all tests.
         mp.setattr("app.routes.auth_routes.SECRET_KEY", TEST_SECRET_KEY)
 
-        app = create_app({
-            "TESTING": True,
-            "SECRET_KEY": TEST_SECRET_KEY,
-            # "sqlite://" without a file path means: in-memory database.
-            # Nothing is written to disk, which makes setup/teardown fast.
-            "SQLALCHEMY_DATABASE_URI": "sqlite://",
-            "SQLALCHEMY_ENGINE_OPTIONS": {
-                # An in-memory SQLite database only exists inside the single
-                # connection that created it; every new connection would get
-                # its own, empty database. SQLAlchemy's default pool may open
-                # several connections, so the tables created by
-                # ``db.create_all()`` could be missing in the connection a
-                # request later uses. ``StaticPool`` always hands out the same
-                # one connection, so the fixtures, the test code and the
-                # requests sent through the test client all share one database.
-                "poolclass": StaticPool,
-                # SQLite refuses by default to use a connection in a thread
-                # other than the one that created it. Because StaticPool reuses
-                # the one connection everywhere, this check must be disabled.
-                "connect_args": {"check_same_thread": False},
-            },
-        })
+        config = {"TESTING": True, "SECRET_KEY": TEST_SECRET_KEY}
+        if TEST_DATABASE_URI:
+            # PostgreSQL enforces foreign keys itself and keeps the tables
+            # across connections, so the app's own engine options are kept.
+            config["SQLALCHEMY_DATABASE_URI"] = TEST_DATABASE_URI
+        else:
+            config.update(_SQLITE_CONFIG)
+        app = create_app(config)
 
-        # Registered on this test engine only, before its first connection is
-        # opened, so the one connection StaticPool hands out has the PRAGMA set.
-        with app.app_context():
-            event.listen(db.engine, "connect", _enable_foreign_keys)
+        if not TEST_DATABASE_URI:
+            # Registered on this test engine only, before its first connection is
+            # opened, so the one connection StaticPool hands out has the PRAGMA set.
+            with app.app_context():
+                event.listen(db.engine, "connect", _enable_foreign_keys)
 
         yield app
+
+
 
 
 @pytest.fixture()
