@@ -44,7 +44,7 @@ Creating, updating and deleting journeys and stages goes through a **service lay
 | **ORM**             | SQLAlchemy 2 / Flask-SQLAlchemy                       |
 | **API**             | REST / JSON                                           |
 | **Authentication**  | JWT access & refresh tokens (PyJWT), bcrypt           |
-| **Database**        | PostgreSQL (Neon in production, Docker locally), SQLite (tests) |
+| **Database**        | PostgreSQL (Neon in production, Docker locally, CI tests), SQLite (local tests) |
 | **Geo & Currency**  | geopy, timezonefinder, countryinfo, CurrencyConverter |
 | **Testing**         | pytest, pytest-cov                                    |
 | **Static Analysis** | Ruff                                                  |
@@ -183,6 +183,22 @@ isolated from each other and never touch a development or production database.
 Foreign keys are enforced (`PRAGMA foreign_keys=ON`), as in PostgreSQL, so
 `ON DELETE CASCADE` and references to missing rows behave like in production.
 
+SQLite still differs from PostgreSQL in other ways (it stores bytes in a text
+column unchanged, and it needs no database driver), so the CI also runs the
+whole suite on PostgreSQL 16. To do the same locally, point the tests to empty,
+disposable databases; every test drops what it created:
+
+```bash
+TEST_DATABASE_URI=postgresql://user:pw@localhost:5432/tests \
+MIGRATION_TEST_DATABASE_URI=postgresql://user:pw@localhost:5432/migrations \
+python -m pytest -v
+```
+
+`MIGRATION_TEST_DATABASE_URI` needs a database of its own, because the
+migration tests drop its whole `public` schema. On PostgreSQL, one test that
+only SQLite needs is skipped, and the test for the production schema drift of
+migration `0003` runs instead.
+
 ### Test structure
 
 | File                                 | Purpose                                                    |
@@ -192,6 +208,8 @@ Foreign keys are enforced (`PRAGMA foreign_keys=ON`), as in PostgreSQL, so
 | `tests/test_<resource>_routes.py`    | Endpoint tests per blueprint, grouped by endpoint          |
 | `tests/test_services.py`             | Transaction behavior and errors of the service layer       |
 | `tests/test_database_setup.py`       | Guards that the test database enforces foreign keys        |
+| `tests/test_passwords.py`            | Password hashing, including passwords over 72 bytes        |
+| `tests/test_server.py`               | Engine options and the PostgreSQL driver in database URLs  |
 | `tests/test_migrations.py`           | Migrations match the models; `0002` converts old data, `0003` aligns the production schema |
 | `tests/test_resource_access.py`      | Unit tests for the ownership-aware lookup helpers          |
 | `tests/test_authorization.py`        | Ownership checks for delete endpoints                      |
@@ -253,7 +271,9 @@ Run Ruff locally:
 ruff check .
 ```
 
-GitHub Actions automatically executes code-quality checks and the automated test suite for repository changes.
+GitHub Actions runs three jobs for every pull request and every push to `main`:
+Ruff, the tests on SQLite, and the tests on PostgreSQL 16 (a service container,
+see [Testing](#testing)).
 
 Ruff's version is pinned in `requirements-dev.txt`, so that a new Ruff release
 with additional rules cannot turn CI red without a code change. Upgrade it

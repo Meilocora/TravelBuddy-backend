@@ -2,9 +2,9 @@
 Checks that the test database behaves like production where it matters.
 
 Production runs on PostgreSQL, which always enforces foreign keys. The tests
-run on SQLite, which only does so with ``PRAGMA foreign_keys=ON`` (set in
-``conftest.py``). If that setup broke, the other tests would silently accept
-orphaned rows, so these tests guard it.
+run on SQLite by default, which only does so with ``PRAGMA foreign_keys=ON``
+(set in ``conftest.py``). If that setup broke, the other tests would silently
+accept orphaned rows, so these tests guard it.
 """
 
 import pytest
@@ -15,6 +15,8 @@ from db import db
 
 
 def test_foreign_keys_are_enforced(app):
+    if db.engine.dialect.name != "sqlite":
+        pytest.skip("only SQLite needs the PRAGMA")
     assert db.session.execute(db.text("PRAGMA foreign_keys")).scalar_one() == 1
 
 
