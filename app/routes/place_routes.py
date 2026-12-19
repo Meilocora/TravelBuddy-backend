@@ -7,6 +7,11 @@ from app.routes.resource_access import (
     get_user_stage,
 )
 from app.routes.route_protection import token_required
+from app.services import place_suggestion_service
+from app.services.place_suggestion_service import (
+    SuggestionsFailed,
+    SuggestionsUnavailable,
+)
 from app.validation.place_validation import PlaceValidation
 from db import db
 
@@ -364,3 +369,50 @@ def remove_stage_from_place(current_user, placeId, stageId):
         current_app.logger.exception("Unexpected error in remove_stage_from_place")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
+
+
+@place_bp.route('/suggest-places/<int:countryId>', methods=['POST'])
+@token_required
+def suggest_places(current_user, countryId):
+    """
+    Asks Claude for places to visit in one of the user's countries.
+
+    Body (optional): ``{"wishes": "..."}``, e.g. "hiking and food markets".
+    Nothing is saved; the app saves the chosen places via create-place.
+    """
+    try:
+        country = get_user_custom_country(current_user, countryId)
+        if country is None:
+            return jsonify({'error': 'Country not found'}), 404
+
+        body = request.get_json(silent=True) or {}
+        wishes = body.get('wishes')
+        if not isinstance(wishes, str):
+            wishes = None
+
+        country_name = country.name
+        existing_place_names = [place.name for place in country.places_to_visit]
+        # End the read transaction so no database connection is held
+        # while Claude researches, which can take a minute or more.
+        db.session.rollback()
+    except Exception:
+        current_app.logger.exception("Unexpected error in suggest_places")
+        db.session.rollback()
+        return jsonify({'error': 'Internal server error'}), 500
+
+    try:
+        suggestions = place_suggestion_service.suggest_places(
+            country_name,
+            existing_place_names,
+            wishes,
+        )
+    except SuggestionsUnavailable as error:
+        return jsonify({'error': str(error)}), 503
+    except SuggestionsFailed as error:
+        current_app.logger.warning("AI place suggestions failed: %s", error, exc_info=True)
+        return jsonify({'error': str(error)}), 502
+    except Exception:
+        current_app.logger.exception("Unexpected error in suggest_places")
+        return jsonify({'error': 'Internal server error'}), 500
+
+    return jsonify({'suggestions': suggestions}), 200

@@ -46,6 +46,7 @@ Creating, updating and deleting journeys and stages goes through a **service lay
 | **Authentication**  | JWT access & refresh tokens (PyJWT), bcrypt           |
 | **Database**        | PostgreSQL (Neon in production, Docker locally, CI tests), SQLite (local tests) |
 | **Geo & Currency**  | geopy, timezonefinder, countryinfo, CurrencyConverter |
+| **AI**              | Claude API (`anthropic` SDK): Claude Opus 5.5 with web search |
 | **Testing**         | pytest, pytest-cov                                    |
 | **Static Analysis** | Ruff                                                  |
 | **CI**              | GitHub Actions                                        |
@@ -127,6 +128,27 @@ The API is separated into Flask blueprints based on domain responsibilities.
 | Currencies     | `/currency`       |
 
 The individual routes provide CRUD operations as well as domain-specific actions such as stage reordering, resource linking and travel-related data processing.
+
+### AI place suggestions
+
+`POST /place-to-visit/suggest-places/<countryId>` asks Claude for 8 places to
+visit in one of the user's countries. The optional body `{"wishes": "..."}`
+(at most 300 characters, e.g. "hiking and food markets") steers the choice.
+Claude checks the places with web search and returns name, short description,
+coordinates and a source link; places the country already has are left out.
+Nothing is saved: the app shows the suggestions as a checklist and saves the
+chosen ones through `create-place`.
+
+| Status | Meaning |
+| ------ | ------- |
+| 200 | `{"suggestions": [{name, description, latitude, longitude, link}]}` |
+| 404 | The country does not exist or belongs to another user |
+| 502 | Claude could not be reached or returned no usable suggestions |
+| 503 | `ANTHROPIC_API_KEY` is not set on the server |
+
+A request usually takes 30 seconds to 2 minutes and costs roughly
+$0.10 to $0.40 (tokens plus up to 5 web searches at $10 per 1,000). The
+service is in `app/services/place_suggestion_service.py`.
 
 ---
 
@@ -430,6 +452,7 @@ Configure the required environment variables:
 
 ```env
 GOOGLE_API_KEY=your_google_api_key
+ANTHROPIC_API_KEY=your_anthropic_api_key   # optional, for AI place suggestions
 HOST=127.0.0.1
 SECRET_KEY=your_secure_secret_key
 SQLALCHEMY_DATABASE_URI=your_database_connection_string
@@ -453,8 +476,12 @@ The API will then be available using the configured host and port.
 For a production-like run, use Gunicorn (as in the `Dockerfile` and `Procfile`):
 
 ```bash
-gunicorn --bind 0.0.0.0:5001 "server:create_app()"
+gunicorn --bind 0.0.0.0:5001 --threads 4 "server:create_app()"
 ```
+
+`--threads 4` lets one worker serve several requests at once, so a slow
+request (such as AI place suggestions) neither blocks the others nor runs
+into Gunicorn's 30-second timeout for synchronous workers.
 
 ### Database migrations
 
@@ -515,8 +542,8 @@ Render region, as every query crosses between the two.
 | Setting | Value |
 | ------- | ----- |
 | Build command | `pip install -r requirements.txt` |
-| Start command | `flask --app server:create_app db upgrade && gunicorn --bind 0.0.0.0:$PORT "server:create_app()"` |
-| Environment | `SQLALCHEMY_DATABASE_URI` (Neon connection string including `?sslmode=require`), `SECRET_KEY`, `GOOGLE_API_KEY` |
+| Start command | `flask --app server:create_app db upgrade && gunicorn --bind 0.0.0.0:$PORT --threads 4 "server:create_app()"` |
+| Environment | `SQLALCHEMY_DATABASE_URI` (Neon connection string including `?sslmode=require`), `SECRET_KEY`, `GOOGLE_API_KEY`, optionally `ANTHROPIC_API_KEY` for AI place suggestions |
 
 `.python-version` sets the Python version on Render (a `PYTHON_VERSION`
 environment variable would override it). To raise it, change `.python-version`,
@@ -610,13 +637,14 @@ restaurants). The user only confirms the suggestions; confirmed places are
 saved as places to visit and linked to the country automatically.
 
 - **Suggestions are a draft:** nothing is saved until the user confirms; the user can accept single suggestions.
-- **Facts from a places API, not from the LLM:** places, coordinates and links come from a places API (Google Places, Foursquare or OpenStreetMap); the model at most ranks and describes them.
+- **Facts checked on the web:** Claude researches each place with web search and links its source. The coordinates come from Claude, so the user checks them on the map before saving.
 - **No duplicates:** suggestions that match an existing place of the country are left out.
 
-- [ ] Endpoint returning suggestions for a country, with name, category, description, coordinates and link
-- [ ] Endpoint that saves the confirmed suggestions as places to visit of the country in one transaction
+- [x] Endpoint returning suggestions for a country, with name, description, coordinates and link (Claude with web search)
+- [x] Chosen suggestions are saved one by one through `create-place`, like manually added places
 - [ ] Suggestion list with confirm buttons (frontend)
-- [ ] Per-user limits and caching within the provider's terms
+- [ ] Per-user limits, as every request costs money
+- [ ] Optionally check the coordinates against a places API (Google Places or OpenStreetMap)
 
 The places integration is shared with the Daily Travel Briefing below.
 
