@@ -379,6 +379,7 @@ def suggest_places(current_user, countryId):
 
     Body (optional): ``{"wishes": "..."}``, e.g. "hiking and food markets".
     Nothing is saved; the app saves the chosen places via create-place.
+    The response includes the cost in USD (``costUsd``), also on failure.
     """
     try:
         country = get_user_custom_country(current_user, countryId)
@@ -401,7 +402,7 @@ def suggest_places(current_user, countryId):
         return jsonify({'error': 'Internal server error'}), 500
 
     try:
-        suggestions = place_suggestion_service.suggest_places(
+        result = place_suggestion_service.suggest_places(
             country_name,
             existing_place_names,
             wishes,
@@ -410,9 +411,19 @@ def suggest_places(current_user, countryId):
         return jsonify({'error': str(error)}), 503
     except SuggestionsFailed as error:
         current_app.logger.warning("AI place suggestions failed: %s", error, exc_info=True)
-        return jsonify({'error': str(error)}), 502
+        return jsonify({'error': str(error), 'costUsd': error.cost_usd}), 502
     except Exception:
         current_app.logger.exception("Unexpected error in suggest_places")
         return jsonify({'error': 'Internal server error'}), 500
 
-    return jsonify({'suggestions': suggestions}), 200
+    current_app.logger.info(
+        "AI place suggestions: %d places, %s, $%.4f",
+        len(result.suggestions),
+        result.model,
+        result.cost_usd,
+    )
+    return jsonify({
+        'suggestions': result.suggestions,
+        'costUsd': result.cost_usd,
+        'model': result.model,
+    }), 200

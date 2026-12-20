@@ -46,7 +46,7 @@ Creating, updating and deleting journeys and stages goes through a **service lay
 | **Authentication**  | JWT access & refresh tokens (PyJWT), bcrypt           |
 | **Database**        | PostgreSQL (Neon in production, Docker locally, CI tests), SQLite (local tests) |
 | **Geo & Currency**  | geopy, timezonefinder, countryinfo, CurrencyConverter |
-| **AI**              | Claude API (`anthropic` SDK): Claude Opus 5.5 with web search |
+| **AI**              | Claude API (`anthropic` SDK): Claude Haiku 5.5 with web search |
 | **Testing**         | pytest, pytest-cov                                    |
 | **Static Analysis** | Ruff                                                  |
 | **CI**              | GitHub Actions                                        |
@@ -131,7 +131,8 @@ The individual routes provide CRUD operations as well as domain-specific actions
 
 ### AI place suggestions
 
-`POST /place-to-visit/suggest-places/<countryId>` asks Claude for 8 places to
+`POST /place-to-visit/suggest-places/<countryId>` asks Claude (Claude Haiku 5.5
+by default) for 8 places to
 visit in one of the user's countries. The optional body `{"wishes": "..."}`
 (at most 300 characters, e.g. "hiking and food markets") steers the choice.
 Claude checks the places with web search and returns name, short description,
@@ -141,14 +142,22 @@ chosen ones through `create-place`.
 
 | Status | Meaning |
 | ------ | ------- |
-| 200 | `{"suggestions": [{name, description, latitude, longitude, link}]}` |
+| 200 | `{"suggestions": [{name, description, latitude, longitude, link}], "costUsd": 0.05, "model": "claude-haiku-5-5"}` |
 | 404 | The country does not exist or belongs to another user |
-| 502 | Claude could not be reached or returned no usable suggestions |
-| 503 | `ANTHROPIC_API_KEY` is not set on the server |
+| 502 | Claude could not be reached or returned no usable suggestions; `costUsd` says what the attempt still cost |
+| 503 | `ANTHROPIC_API_KEY` is not set, or `PLACE_SUGGESTIONS_MODEL` names a model without known prices |
 
-A request usually takes 30 seconds to 2 minutes and costs roughly
-$0.10 to $0.40 (tokens plus up to 5 web searches at $10 per 1,000). The
-service is in `app/services/place_suggestion_service.py`.
+**Cost:** every response includes `costUsd`, computed from the token usage the
+API reports, the list prices in `PRICES` and $0.01 per web search; the app
+shows it after each search. With Claude Haiku 5.5 a search costs about
+$0.03 to $0.07, mostly for the up to 5 web searches. To try a stronger model
+without a code change, set `PLACE_SUGGESTIONS_MODEL` to `claude-sonnet-5-5`
+(about $0.10 to $0.25) or `claude-opus-5-5` (about $0.15 to $0.50); only
+models listed in `PRICES` are accepted, so the cost can always be shown.
+When prices change, update `PRICES` in
+`app/services/place_suggestion_service.py`.
+
+A request usually takes 30 seconds to 2 minutes.
 
 ---
 
@@ -453,6 +462,7 @@ Configure the required environment variables:
 ```env
 GOOGLE_API_KEY=your_google_api_key
 ANTHROPIC_API_KEY=your_anthropic_api_key   # optional, for AI place suggestions
+PLACE_SUGGESTIONS_MODEL=claude-haiku-5-5   # optional, the default
 HOST=127.0.0.1
 SECRET_KEY=your_secure_secret_key
 SQLALCHEMY_DATABASE_URI=your_database_connection_string
@@ -543,7 +553,7 @@ Render region, as every query crosses between the two.
 | ------- | ----- |
 | Build command | `pip install -r requirements.txt` |
 | Start command | `flask --app server:create_app db upgrade && gunicorn --bind 0.0.0.0:$PORT --threads 4 "server:create_app()"` |
-| Environment | `SQLALCHEMY_DATABASE_URI` (Neon connection string including `?sslmode=require`), `SECRET_KEY`, `GOOGLE_API_KEY`, optionally `ANTHROPIC_API_KEY` for AI place suggestions |
+| Environment | `SQLALCHEMY_DATABASE_URI` (Neon connection string including `?sslmode=require`), `SECRET_KEY`, `GOOGLE_API_KEY`, optionally `ANTHROPIC_API_KEY` for AI place suggestions and `PLACE_SUGGESTIONS_MODEL` to change their model |
 
 `.python-version` sets the Python version on Render (a `PYTHON_VERSION`
 environment variable would override it). To raise it, change `.python-version`,
