@@ -1,13 +1,14 @@
 from flask import Blueprint, current_app, jsonify, request
 
 from app.models import CustomCountry, PlaceToVisit
+from app.routes.db_util import save_ai_usage
 from app.routes.resource_access import (
     get_user_custom_country,
     get_user_place,
     get_user_stage,
 )
 from app.routes.route_protection import token_required
-from app.services import osm_search, place_suggestion_service
+from app.services import ai_usage_service, osm_search, place_suggestion_service
 from app.services.place_suggestion_service import (
     SuggestionsFailed,
     SuggestionsUnavailable,
@@ -416,11 +417,20 @@ def suggest_places(current_user, countryId):
         return jsonify({'error': str(error)}), 503
     except SuggestionsFailed as error:
         current_app.logger.warning("AI place suggestions failed: %s", error, exc_info=True)
+        if error.cost_usd > 0:
+            # A failed attempt that reached Claude was still paid for
+            save_ai_usage(
+                current_user,
+                ai_usage_service.PLACE_SUGGESTIONS,
+                place_suggestion_service.configured_model(),
+                error.cost_usd,
+            )
         return jsonify({'error': str(error), 'costUsd': error.cost_usd}), 502
     except Exception:
         current_app.logger.exception("Unexpected error in suggest_places")
         return jsonify({'error': 'Internal server error'}), 500
 
+    save_ai_usage(current_user, ai_usage_service.PLACE_SUGGESTIONS, result.model, result.cost_usd)
     current_app.logger.info(
         "AI place suggestions: %d places, %s, $%.4f",
         len(result.suggestions),
