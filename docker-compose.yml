@@ -6,6 +6,8 @@ services:
     environment:
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      PLACE_SUGGESTIONS_MODEL: ${PLACE_SUGGESTIONS_MODEL:-}
       SQLALCHEMY_DATABASE_URI: postgresql+psycopg2://travelbuddy:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/travelbuddy
     depends_on:
       db:

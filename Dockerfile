@@ -26,4 +26,4 @@ EXPOSE 5001
 
 # Bring the database schema up to date, then run the application using Gunicorn.
 # If the migration fails, the server does not start.
-CMD ["sh", "-c", "flask --app server:create_app db upgrade && exec gunicorn --bind 0.0.0.0:5001 'server:create_app()'"]
+CMD ["sh", "-c", "flask --app server:create_app db upgrade && exec gunicorn --bind 0.0.0.0:5001 --threads 4 'server:create_app()'"]
