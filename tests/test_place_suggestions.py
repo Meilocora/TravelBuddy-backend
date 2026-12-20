@@ -1,11 +1,11 @@
 """
 Tests for the AI place suggestions.
 
-Claude is never called: a fake client returns prepared responses, so the
-tests are free, fast and deterministic. They check how the service builds
-the request, follows paused turns, reads the submitted tool input, cleans
-the suggestions and reports failures, and how the route maps all that to
-HTTP responses.
+Neither Claude nor OpenStreetMap is called: a fake client returns prepared
+responses and a fake search returns prepared places, so the tests are free,
+fast and deterministic. They check how the service runs the tool loop,
+takes the facts from OpenStreetMap, filters the picks, adds up the cost and
+reports failures, and how the route maps all that to HTTP responses.
 """
 
 from types import SimpleNamespace
@@ -15,14 +15,17 @@ import httpx2
 import pytest
 
 from app.models import User
+from app.services import osm_search
 from app.services import place_suggestion_service as service
+from app.services.osm_search import OsmPlace, OsmSearchError
 from app.services.place_suggestion_service import (
+    FIND_TOOL_NAME,
     SUBMIT_TOOL_NAME,
     SuggestionResult,
     SuggestionsFailed,
     SuggestionsUnavailable,
     build_prompt,
-    clean_suggestions,
+    build_suggestions,
     response_cost,
     suggest_places,
 )
@@ -30,51 +33,54 @@ from db import db
 
 ROUTE = "/place-to-visit/suggest-places"
 
+INARI = OsmPlace(
+    osm_id="way/1",
+    name="Fushimi Inari Taisha",
+    latitude=34.9671,
+    longitude=135.7727,
+    category="amenity/place_of_worship",
+    address="Fushimi Inari Taisha, Kyoto, Japan",
+    link="https://inari.jp",
+)
+KINKAKUJI = OsmPlace(
+    osm_id="way/2",
+    name="Kinkaku-ji",
+    latitude=35.0394,
+    longitude=135.7292,
+    category="tourism/attraction",
+    address="Kinkaku-ji, Kyoto, Japan",
+    link="https://en.wikipedia.org/wiki/Kinkaku-ji",
+)
 
-def _place(name="Neuschwanstein Castle", latitude=47.5576, longitude=10.7498, **overrides):
-    return {
-        "name": name,
-        "description": "Fairy-tale castle above the Alps.",
-        "latitude": latitude,
-        "longitude": longitude,
-        "link": "https://www.neuschwanstein.de",
-        **overrides,
-    }
+
+# ---------------------------------------------------------------------------
+# Fakes
+# ---------------------------------------------------------------------------
 
 
-def _usage(input_tokens=10_000, output_tokens=2_000, searches=1, cache_write=0, cache_read=0):
+def _usage(input_tokens=10_000, output_tokens=2_000, cache_write=0, cache_read=0):
     return SimpleNamespace(
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         cache_creation_input_tokens=cache_write,
         cache_read_input_tokens=cache_read,
-        server_tool_use=SimpleNamespace(web_search_requests=searches, web_fetch_requests=0),
     )
 
 
-def _response(
-    stop_reason="tool_use",
-    places=None,
-    content=None,
-    container_id=None,
-    usage=None,
-    model="claude-haiku-5-5",
-):
+def _find(block_id, query):
+    return SimpleNamespace(type="tool_use", id=block_id, name=FIND_TOOL_NAME, input={"query": query})
+
+
+def _submit(*picks):
+    places = [{"id": osm_id, "description": f"About {osm_id}"} for osm_id in picks]
+    return SimpleNamespace(type="tool_use", id="submit", name=SUBMIT_TOOL_NAME, input={"places": places})
+
+
+def _response(*blocks, stop_reason="tool_use", usage=None, model="claude-haiku-5-5"):
     """A response like the SDK returns it, reduced to the fields the service reads."""
-    if content is None:
-        content = [
-            SimpleNamespace(type="text", text="Here are my picks."),
-            SimpleNamespace(
-                type="tool_use",
-                name=SUBMIT_TOOL_NAME,
-                input={"places": places if places is not None else [_place()]},
-            ),
-        ]
-    container = SimpleNamespace(id=container_id) if container_id else None
     return SimpleNamespace(
         stop_reason=stop_reason,
-        content=content,
-        container=container,
+        content=list(blocks),
         usage=usage or _usage(),
         model=model,
     )
@@ -97,6 +103,33 @@ class FakeClient:
         return result
 
 
+class FakeSearch:
+    """Stands in for ``osm_search.search``: answers from a fixed table."""
+
+    def __init__(self, results=None, error=None):
+        self.results = results or {}
+        self.error = error
+        self.queries = []
+
+    def __call__(self, query, country_code):
+        self.queries.append((query, country_code))
+        if self.error:
+            raise self.error
+        return self.results.get(query, [])
+
+
+def _two_round_client():
+    """Claude searches two places, then submits both."""
+    return FakeClient(
+        _response(_find("t1", "Fushimi Inari, Kyoto"), _find("t2", "Kinkaku-ji, Kyoto")),
+        _response(_submit("way/1", "way/2")),
+    )
+
+
+def _search_both():
+    return FakeSearch({"Fushimi Inari, Kyoto": [INARI], "Kinkaku-ji, Kyoto": [KINKAKUJI]})
+
+
 @pytest.fixture(autouse=True)
 def default_model(monkeypatch):
     """Every test starts with the default model, whatever the shell sets."""
@@ -104,48 +137,72 @@ def default_model(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Service: request and response handling
+# Service: the tool loop
 # ---------------------------------------------------------------------------
 
 
-def test_returns_the_submitted_places():
-    client = FakeClient(_response())
+def test_suggestions_take_name_position_and_link_from_openstreetmap():
+    result = suggest_places("Japan", [], client=_two_round_client(), search=_search_both())
 
-    result = suggest_places("Germany", [], client=client)
-
-    assert result.suggestions == [_place()]
+    assert result.suggestions == [
+        {
+            "name": "Fushimi Inari Taisha",
+            "description": "About way/1",
+            "latitude": 34.9671,
+            "longitude": 135.7727,
+            "link": "https://inari.jp",
+        },
+        {
+            "name": "Kinkaku-ji",
+            "description": "About way/2",
+            "latitude": 35.0394,
+            "longitude": 135.7292,
+            "link": "https://en.wikipedia.org/wiki/Kinkaku-ji",
+        },
+    ]
     assert result.model == "claude-haiku-5-5"
 
 
-def test_request_uses_web_search_and_a_strict_submit_tool():
-    """The settings that make the feature work: model, tools and fallbacks."""
-    client = FakeClient(_response())
+def test_searches_run_in_the_country_and_results_go_back_in_one_message():
+    client = _two_round_client()
+    search = _search_both()
 
-    suggest_places("Germany", [], client=client)
+    suggest_places("Japan", [], client=client, search=search)
+
+    assert search.queries == [("Fushimi Inari, Kyoto", "jp"), ("Kinkaku-ji, Kyoto", "jp")]
+    second = client.calls[1]["messages"]
+    assert [message["role"] for message in second] == ["user", "assistant", "user"]
+    results = second[2]["content"]
+    assert [result["tool_use_id"] for result in results] == ["t1", "t2"]
+    assert '"id": "way/1"' in results[0]["content"]
+
+
+def test_request_uses_strict_tools_without_forcing_a_call():
+    client = _two_round_client()
+
+    suggest_places("Japan", [], client=client, search=_search_both())
 
     call = client.calls[0]
     assert call["model"] == "claude-haiku-5-5"
     tools = {tool["name"]: tool for tool in call["tools"]}
-    assert tools["web_search"]["type"] == "web_search_20260318"
-    assert tools[SUBMIT_TOOL_NAME]["strict"] is True
-    # Forced tool use is rejected by this model, so the prompt asks for the call.
+    assert set(tools) == {FIND_TOOL_NAME, SUBMIT_TOOL_NAME}
+    assert all(tool["strict"] is True for tool in tools.values())
+    # Forced tool use is rejected by current models; the prompt asks for the calls.
     assert call["tool_choice"] == {"type": "auto"}
     # Claude Haiku 5.5 has no server-side fallback
     assert "fallbacks" not in call
-    assert "betas" not in call
 
 
 def test_model_can_be_changed_by_environment_variable(monkeypatch):
     """Models with a server-side fallback get it switched on."""
     monkeypatch.setenv(service.MODEL_ENV_VAR, "claude-opus-5-5")
-    client = FakeClient(_response(model="claude-opus-5-5"))
+    client = _two_round_client()
 
-    result = suggest_places("Germany", [], client=client)
+    result = suggest_places("Japan", [], client=client, search=_search_both())
 
-    call = client.calls[0]
-    assert call["model"] == "claude-opus-5-5"
-    assert call["fallbacks"] == "default"
-    assert "server-side-fallback-2026-07-01" in call["betas"]
+    assert client.calls[0]["model"] == "claude-opus-5-5"
+    assert client.calls[0]["fallbacks"] == "default"
+    assert "server-side-fallback-2026-07-01" in client.calls[0]["betas"]
     assert result.model == "claude-opus-5-5"
 
 
@@ -155,53 +212,87 @@ def test_unknown_model_is_refused_before_calling_claude(monkeypatch):
     client = FakeClient()
 
     with pytest.raises(SuggestionsUnavailable):
-        suggest_places("Germany", [], client=client)
+        suggest_places("Japan", [], client=client, search=FakeSearch())
 
     assert client.calls == []
 
 
-def test_paused_turn_is_resumed_in_the_same_container():
-    """A pause_turn response is sent back unchanged, together with its container."""
-    paused_content = [SimpleNamespace(type="server_tool_use", name="web_search", input={})]
+def test_without_api_key_the_feature_is_unavailable(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    with pytest.raises(SuggestionsUnavailable):
+        suggest_places("Japan", [], search=FakeSearch())
+
+
+def test_invented_ids_are_dropped():
+    """Claude can only suggest what a search actually found."""
     client = FakeClient(
-        _response(stop_reason="pause_turn", content=paused_content, container_id="cont_1"),
-        _response(),
+        _response(_find("t1", "Fushimi Inari, Kyoto")),
+        _response(_submit("way/1", "node/999")),
     )
 
-    result = suggest_places("Germany", [], client=client)
+    result = suggest_places("Japan", [], client=client, search=FakeSearch({"Fushimi Inari, Kyoto": [INARI]}))
 
-    assert result.suggestions == [_place()]
-    assert "container" not in client.calls[0]
-    second = client.calls[1]
-    assert second["container"] == "cont_1"
-    assert second["messages"][-1] == {"role": "assistant", "content": paused_content}
-    # No extra user message: the server continues the turn by itself.
-    assert [message["role"] for message in second["messages"]] == ["user", "assistant"]
+    assert [place["name"] for place in result.suggestions] == ["Fushimi Inari Taisha"]
 
 
-def test_gives_up_when_the_turn_stays_paused():
-    paused = _response(stop_reason="pause_turn", content=[])
-    client = FakeClient(*[paused] * (service.MAX_RESUMES + 1))
+def test_search_errors_and_empty_results_are_reported_to_claude():
+    client = FakeClient(
+        _response(_find("t1", "Nowhere")),
+        _response(_submit()),
+    )
 
     with pytest.raises(SuggestionsFailed):
-        suggest_places("Germany", [], client=client)
+        suggest_places("Japan", [], client=client, search=FakeSearch())
+    assert "No matches" in client.calls[1]["messages"][2]["content"][0]["content"]
 
-    assert len(client.calls) == service.MAX_RESUMES + 1
+    client = FakeClient(_response(_find("t1", "Kyoto Tower")), _response(_submit()))
+    with pytest.raises(SuggestionsFailed):
+        suggest_places("Japan", [], client=client, search=FakeSearch(error=OsmSearchError("down")))
+    result = client.calls[1]["messages"][2]["content"][0]
+    assert result["is_error"] is True
+    assert result["content"] == "down"
+
+
+def test_searches_stop_at_the_limit(monkeypatch):
+    monkeypatch.setattr(service, "MAX_SEARCHES", 1)
+    search = FakeSearch()
+    client = FakeClient(
+        _response(_find("t1", "A place"), _find("t2", "Another place")),
+        _response(_submit()),
+    )
+
+    with pytest.raises(SuggestionsFailed):
+        suggest_places("Japan", [], client=client, search=search)
+
+    assert len(search.queries) == 1
+    second_result = client.calls[1]["messages"][2]["content"][1]
+    assert second_result["is_error"] is True
+    assert "limit" in second_result["content"]
+
+
+def test_gives_up_after_too_many_rounds(monkeypatch):
+    monkeypatch.setattr(service, "MAX_ROUNDS", 2)
+    client = FakeClient(_response(_find("t1", "A")), _response(_find("t2", "B")))
+
+    with pytest.raises(SuggestionsFailed):
+        suggest_places("Japan", [], client=client, search=FakeSearch())
+
+    assert len(client.calls) == 2
 
 
 @pytest.mark.parametrize(
     "response",
     [
-        _response(stop_reason="refusal", content=[]),
-        _response(stop_reason="max_tokens"),
-        _response(stop_reason="end_turn", content=[SimpleNamespace(type="text", text="Sorry")]),
-        _response(places=[]),
+        _response(stop_reason="refusal"),
+        _response(_find("t1", "A"), stop_reason="max_tokens"),
+        _response(SimpleNamespace(type="text", text="Sorry"), stop_reason="end_turn"),
     ],
-    ids=["refusal", "cut-off", "no-tool-call", "no-places"],
+    ids=["refusal", "cut-off", "no-tool-call"],
 )
 def test_unusable_answers_raise_suggestions_failed(response):
     with pytest.raises(SuggestionsFailed):
-        suggest_places("Germany", [], client=FakeClient(response))
+        suggest_places("Japan", [], client=FakeClient(response), search=FakeSearch())
 
 
 @pytest.mark.parametrize(
@@ -218,76 +309,44 @@ def test_unusable_answers_raise_suggestions_failed(response):
 )
 def test_api_errors_raise_suggestions_failed(error):
     with pytest.raises(SuggestionsFailed):
-        suggest_places("Germany", [], client=FakeClient(error))
-
-
-def test_without_api_key_the_feature_is_unavailable(monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-
-    with pytest.raises(SuggestionsUnavailable):
-        suggest_places("Germany", [])
+        suggest_places("Japan", [], client=FakeClient(error), search=FakeSearch())
 
 
 # ---------------------------------------------------------------------------
-# Service: cost
+# Service: picking the suggestions
 # ---------------------------------------------------------------------------
 
 
-def test_cost_adds_tokens_and_searches():
-    """Haiku: 10k input at $0.10 and 2k output at $0.50 per million, 3 searches at 1 cent."""
-    response = _response(usage=_usage(input_tokens=10_000, output_tokens=2_000, searches=3))
-
-    assert response_cost(response, "claude-haiku-5-5") == pytest.approx(0.001 + 0.001 + 0.03)
+def _picks(*osm_ids):
+    return [{"id": osm_id, "description": "Nice"} for osm_id in osm_ids]
 
 
-def test_cost_includes_cache_writes_and_reads():
-    """Cache writes cost 1.25 x input, cache reads the model's cache price."""
-    response = _response(
-        usage=_usage(input_tokens=0, output_tokens=0, searches=0, cache_write=1_000_000, cache_read=1_000_000),
-        model="claude-sonnet-5-5",
-    )
+def test_places_the_user_has_are_left_out_by_name_or_position():
+    found = {"way/1": INARI, "way/2": KINKAKUJI}
+    existing = [
+        {"name": "fushimi inari taisha", "latitude": None, "longitude": None},
+        # Saved under another name, 50 m away
+        {"name": "Golden Pavilion", "latitude": 35.0398, "longitude": 135.7292},
+    ]
 
-    assert response_cost(response, "claude-sonnet-5-5") == pytest.approx(2.00 * 1.25 + 0.10)
-
-
-def test_long_haiku_prompts_use_the_higher_price():
-    response = _response(usage=_usage(input_tokens=200_000, output_tokens=0, searches=0))
-
-    assert response_cost(response, "claude-haiku-5-5") == pytest.approx(200_000 * 0.50 / 1_000_000)
+    assert build_suggestions(_picks("way/1", "way/2"), found, existing) == []
 
 
-def test_cost_uses_the_model_that_answered():
-    """After a fallback, response.model names the model that was billed."""
-    response = _response(
-        usage=_usage(input_tokens=1_000_000, output_tokens=0, searches=0),
-        model="claude-opus-5-5",
-    )
+def test_duplicate_picks_are_kept_once():
+    suggestions = build_suggestions(_picks("way/1", "way/1"), {"way/1": INARI}, [])
 
-    assert response_cost(response, "claude-sonnet-5-5") == pytest.approx(4.00)
+    assert len(suggestions) == 1
 
 
-def test_cost_sums_all_responses_of_a_paused_turn():
-    paused = _response(stop_reason="pause_turn", content=[], usage=_usage(searches=2))
-    client = FakeClient(paused, _response(usage=_usage(searches=1)))
+def test_names_and_descriptions_fit_the_form_limits():
+    long_name = OsmPlace("node/3", "Very " * 20 + "Long Shrine", 35.0, 135.0, "x/y", "", "https://osm.org")
+    picks = [{"id": "node/3", "description": "word " * 40}]
 
-    result = suggest_places("Germany", [], client=client)
+    (suggestion,) = build_suggestions(picks, {"node/3": long_name}, [])
 
-    one_response = response_cost(_response(usage=_usage(searches=0)), "claude-haiku-5-5")
-    assert result.cost_usd == pytest.approx(2 * one_response + 3 * 0.01)
-
-
-def test_failed_request_reports_what_it_cost():
-    client = FakeClient(_response(places=[], usage=_usage(searches=4)))
-
-    with pytest.raises(SuggestionsFailed) as failure:
-        suggest_places("Germany", [], client=client)
-
-    assert failure.value.cost_usd > 0.04
-
-
-# ---------------------------------------------------------------------------
-# Service: prompt and cleaning
-# ---------------------------------------------------------------------------
+    assert len(suggestion["name"]) <= service.NAME_MAX_LENGTH
+    assert len(suggestion["description"]) <= service.DESCRIPTION_MAX_LENGTH
+    assert suggestion["description"].endswith("…")
 
 
 def test_prompt_lists_existing_places_and_wishes():
@@ -295,61 +354,67 @@ def test_prompt_lists_existing_places_and_wishes():
 
     assert "Japan" in prompt
     assert "- Kyoto" in prompt
-    assert "- Nara" in prompt
     assert "temples and food" in prompt
 
 
-def test_prompt_without_extras_only_names_the_country():
-    prompt = build_prompt("Japan", [], None)
-
-    assert "already have" not in prompt
-    assert "wishes" not in prompt
-
-
 def test_long_wishes_are_cut():
-    client = FakeClient(_response())
+    client = _two_round_client()
 
-    suggest_places("Germany", [], wishes="x" * 1000, client=client)
+    suggest_places("Japan", [], wishes="x" * 1000, client=client, search=_search_both())
 
     prompt = client.calls[0]["messages"][0]["content"]
     assert "x" * service.WISHES_MAX_LENGTH in prompt
     assert "x" * (service.WISHES_MAX_LENGTH + 1) not in prompt
 
 
-def test_cleaning_skips_known_duplicate_and_invalid_places():
-    raw = [
-        _place("Brandenburg Gate"),  # the user already has it
-        _place("Zugspitze"),
-        _place("zugspitze"),  # duplicate in another case
-        _place("Ab"),  # name too short
-        _place("N" * 51),  # name too long
-        _place("Nowhere", latitude=0, longitude=0),
-        _place("Off the map", latitude=95),
-        _place("No coordinates", latitude=None),
-    ]
-
-    cleaned = clean_suggestions(raw, ["brandenburg gate"])
-
-    assert [place["name"] for place in cleaned] == ["Zugspitze"]
+# ---------------------------------------------------------------------------
+# Service: cost
+# ---------------------------------------------------------------------------
 
 
-def test_cleaning_fits_text_into_the_form_limits():
-    raw = [
-        _place(
-            "  Lake   Constance ",
-            description="word " * 40,
-            link="https://example.com/" + "a" * 200,
-        ),
-        _place("Black Forest", link="javascript:alert(1)"),
-    ]
+def test_cost_adds_the_token_counts():
+    """Haiku: 10k input at $0.10 and 2k output at $0.50 per million."""
+    response = _response(usage=_usage(input_tokens=10_000, output_tokens=2_000))
 
-    lake, forest = clean_suggestions(raw, [])
+    assert response_cost(response, "claude-haiku-5-5") == pytest.approx(0.002)
 
-    assert lake["name"] == "Lake Constance"
-    assert len(lake["description"]) <= service.DESCRIPTION_MAX_LENGTH
-    assert lake["description"].endswith("…")
-    assert lake["link"] == ""
-    assert forest["link"] == ""
+
+def test_cost_includes_cache_writes_and_reads():
+    """Cache writes cost 1.25 x input, cache reads the model's cache price."""
+    response = _response(
+        usage=_usage(input_tokens=0, output_tokens=0, cache_write=1_000_000, cache_read=1_000_000),
+        model="claude-sonnet-5-5",
+    )
+
+    assert response_cost(response, "claude-sonnet-5-5") == pytest.approx(2.00 * 1.25 + 0.10)
+
+
+def test_long_haiku_prompts_use_the_higher_price():
+    response = _response(usage=_usage(input_tokens=200_000, output_tokens=0))
+
+    assert response_cost(response, "claude-haiku-5-5") == pytest.approx(0.10)
+
+
+def test_cost_uses_the_model_that_answered():
+    """After a fallback, response.model names the model that was billed."""
+    response = _response(usage=_usage(input_tokens=1_000_000, output_tokens=0), model="claude-opus-5-5")
+
+    assert response_cost(response, "claude-sonnet-5-5") == pytest.approx(4.00)
+
+
+def test_cost_sums_every_round():
+    result = suggest_places("Japan", [], client=_two_round_client(), search=_search_both())
+
+    assert result.cost_usd == pytest.approx(2 * 0.002)
+
+
+def test_failed_request_reports_what_it_cost():
+    client = FakeClient(_response(_find("t1", "A")), _response(_submit()))
+
+    with pytest.raises(SuggestionsFailed) as failure:
+        suggest_places("Japan", [], client=client, search=FakeSearch())
+
+    assert failure.value.cost_usd == pytest.approx(2 * 0.002)
 
 
 # ---------------------------------------------------------------------------
@@ -357,20 +422,24 @@ def test_cleaning_fits_text_into_the_form_limits():
 # ---------------------------------------------------------------------------
 
 
+def _suggestion():
+    return {"name": "Neuschwanstein Castle", "description": "Castle", "latitude": 47.55, "longitude": 10.74, "link": ""}
+
+
 @pytest.fixture
 def fake_service(monkeypatch):
     """Replaces the service call in the route and records its arguments."""
     calls = []
 
-    def fake(country_name, existing_place_names, wishes):
-        calls.append((country_name, existing_place_names, wishes))
-        return SuggestionResult(suggestions=[_place()], cost_usd=0.042, model="claude-haiku-5-5")
+    def fake(country_name, existing_places, wishes):
+        calls.append((country_name, existing_places, wishes))
+        return SuggestionResult(suggestions=[_suggestion()], cost_usd=0.012, model="claude-haiku-5-5")
 
     monkeypatch.setattr(service, "suggest_places", fake)
     return calls
 
 
-def test_route_returns_suggestions_for_the_users_country(
+def test_route_returns_suggestions_cost_and_attribution(
     client, auth_header, route_graph_data, fake_service
 ):
     response = client.post(
@@ -381,11 +450,16 @@ def test_route_returns_suggestions_for_the_users_country(
 
     assert response.status_code == 200
     assert response.get_json() == {
-        "suggestions": [_place()],
-        "costUsd": 0.042,
+        "suggestions": [_suggestion()],
+        "costUsd": 0.012,
         "model": "claude-haiku-5-5",
+        "attribution": osm_search.ATTRIBUTION,
     }
-    assert fake_service == [("Germany", ["Brandenburg Gate"], "castles")]
+    country_name, existing, wishes = fake_service[0]
+    assert country_name == "Germany"
+    assert [place["name"] for place in existing] == ["Brandenburg Gate"]
+    assert {"latitude", "longitude"} <= existing[0].keys()
+    assert wishes == "castles"
 
 
 def test_route_works_without_a_body(client, auth_header, route_graph_data, fake_service):

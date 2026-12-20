@@ -7,7 +7,7 @@ from app.routes.resource_access import (
     get_user_stage,
 )
 from app.routes.route_protection import token_required
-from app.services import place_suggestion_service
+from app.services import osm_search, place_suggestion_service
 from app.services.place_suggestion_service import (
     SuggestionsFailed,
     SuggestionsUnavailable,
@@ -392,9 +392,14 @@ def suggest_places(current_user, countryId):
             wishes = None
 
         country_name = country.name
-        existing_place_names = [place.name for place in country.places_to_visit]
+        # With coordinates, so a place saved under another spelling is
+        # recognized too.
+        existing_places = [
+            {'name': place.name, 'latitude': place.latitude, 'longitude': place.longitude}
+            for place in country.places_to_visit
+        ]
         # End the read transaction so no database connection is held
-        # while Claude researches, which can take a minute or more.
+        # while Claude looks up places, which can take a minute.
         db.session.rollback()
     except Exception:
         current_app.logger.exception("Unexpected error in suggest_places")
@@ -404,7 +409,7 @@ def suggest_places(current_user, countryId):
     try:
         result = place_suggestion_service.suggest_places(
             country_name,
-            existing_place_names,
+            existing_places,
             wishes,
         )
     except SuggestionsUnavailable as error:
@@ -426,4 +431,6 @@ def suggest_places(current_user, countryId):
         'suggestions': result.suggestions,
         'costUsd': result.cost_usd,
         'model': result.model,
+        # OpenStreetMap's license asks for this credit wherever its data is shown
+        'attribution': osm_search.ATTRIBUTION,
     }), 200

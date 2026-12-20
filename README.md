@@ -46,7 +46,7 @@ Creating, updating and deleting journeys and stages goes through a **service lay
 | **Authentication**  | JWT access & refresh tokens (PyJWT), bcrypt           |
 | **Database**        | PostgreSQL (Neon in production, Docker locally, CI tests), SQLite (local tests) |
 | **Geo & Currency**  | geopy, timezonefinder, countryinfo, CurrencyConverter |
-| **AI**              | Claude API (`anthropic` SDK): Claude Haiku 5.5 with web search |
+| **AI**              | Claude API (`anthropic` SDK): Claude Haiku 5.5; places checked in OpenStreetMap (Nominatim) |
 | **Testing**         | pytest, pytest-cov                                    |
 | **Static Analysis** | Ruff                                                  |
 | **CI**              | GitHub Actions                                        |
@@ -131,33 +131,51 @@ The individual routes provide CRUD operations as well as domain-specific actions
 
 ### AI place suggestions
 
-`POST /place-to-visit/suggest-places/<countryId>` asks Claude (Claude Haiku 5.5
-by default) for 8 places to
+`POST /place-to-visit/suggest-places/<countryId>` returns 8 suggested places to
 visit in one of the user's countries. The optional body `{"wishes": "..."}`
 (at most 300 characters, e.g. "hiking and food markets") steers the choice.
-Claude checks the places with web search and returns name, short description,
-coordinates and a source link; places the country already has are left out.
 Nothing is saved: the app shows the suggestions as a checklist and saves the
 chosen ones through `create-place`.
 
+**How it works:** Claude (Claude Haiku 5.5 by default) proposes places from
+its own knowledge and checks each one with a `find_place` tool. The backend
+runs that tool as a search in [OpenStreetMap](https://www.openstreetmap.org)
+through the public Nominatim API, limited to the country. Claude submits its
+picks by OpenStreetMap id, and the backend takes **name, coordinates and link
+from OpenStreetMap** (the place's website, else its Wikipedia article, else
+its OpenStreetMap page). Claude only chooses and writes the descriptions, so
+it cannot invent a place or a position. Places the country already has (same
+name, or closer than 150 m) are left out. The code is in
+`app/services/place_suggestion_service.py` and `app/services/osm_search.py`.
+
 | Status | Meaning |
 | ------ | ------- |
-| 200 | `{"suggestions": [{name, description, latitude, longitude, link}], "costUsd": 0.05, "model": "claude-haiku-5-5"}` |
+| 200 | `{"suggestions": [{name, description, latitude, longitude, link}], "costUsd": 0.01, "model": "claude-haiku-5-5", "attribution": "Data © OpenStreetMap contributors, ODbL 1.0. https://osm.org/copyright"}` |
 | 404 | The country does not exist or belongs to another user |
 | 502 | Claude could not be reached or returned no usable suggestions; `costUsd` says what the attempt still cost |
 | 503 | `ANTHROPIC_API_KEY` is not set, or `PLACE_SUGGESTIONS_MODEL` names a model without known prices |
 
-**Cost:** every response includes `costUsd`, computed from the token usage the
-API reports, the list prices in `PRICES` and $0.01 per web search; the app
-shows it after each search. With Claude Haiku 5.5 a search costs about
-$0.03 to $0.07, mostly for the up to 5 web searches. To try a stronger model
-without a code change, set `PLACE_SUGGESTIONS_MODEL` to `claude-sonnet-5-5`
-(about $0.10 to $0.25) or `claude-opus-5-5` (about $0.15 to $0.50); only
-models listed in `PRICES` are accepted, so the cost can always be shown.
-When prices change, update `PRICES` in
-`app/services/place_suggestion_service.py`.
+**OpenStreetMap rules:** the public Nominatim server allows at most one
+request per second for the whole application and asks for an identifying
+User-Agent and for caching
+([usage policy](https://operations.osmfoundation.org/policies/nominatim/)).
+`osm_search.py` spaces requests at least 1.1 s apart across all threads,
+sends its own User-Agent, caches each query for a day, and stops a run after
+20 searches. The data is licensed under the ODbL: wherever suggestions are
+shown, the app credits "© OpenStreetMap contributors". Storing the chosen
+places in the database is allowed under that license.
 
-A request usually takes 30 seconds to 2 minutes.
+**Cost:** every response includes `costUsd`, computed from the token usage the
+API reports and the list prices in `PRICES`; OpenStreetMap is free. The app
+shows the cost after each search. With Claude Haiku 5.5 a search costs about
+one cent. To try a stronger model without a code change, set
+`PLACE_SUGGESTIONS_MODEL` to `claude-sonnet-5-5` (about $0.10 to $0.20) or
+`claude-opus-5-5` (about $0.20 to $0.40); only models listed in `PRICES` are
+accepted, so the cost can always be shown. When prices change, update
+`PRICES` in `app/services/place_suggestion_service.py`.
+
+A request usually takes 30 seconds to a minute, mostly for the spaced
+OpenStreetMap searches and Claude's rounds.
 
 ---
 
@@ -647,14 +665,13 @@ restaurants). The user only confirms the suggestions; confirmed places are
 saved as places to visit and linked to the country automatically.
 
 - **Suggestions are a draft:** nothing is saved until the user confirms; the user can accept single suggestions.
-- **Facts checked on the web:** Claude researches each place with web search and links its source. The coordinates come from Claude, so the user checks them on the map before saving.
+- **Facts from OpenStreetMap, not from the LLM:** Claude proposes places and checks them in OpenStreetMap; name, coordinates and link come from OpenStreetMap, Claude only chooses and describes. (Google Places was ruled out: its terms do not allow storing its coordinates for more than 30 days or copying place names into an own database.)
 - **No duplicates:** suggestions that match an existing place of the country are left out.
 
-- [x] Endpoint returning suggestions for a country, with name, description, coordinates and link (Claude with web search)
+- [x] Endpoint returning suggestions for a country, with name, description, coordinates and link (Claude + OpenStreetMap)
 - [x] Chosen suggestions are saved one by one through `create-place`, like manually added places
 - [ ] Suggestion list with confirm buttons (frontend)
 - [ ] Per-user limits, as every request costs money
-- [ ] Optionally check the coordinates against a places API (Google Places or OpenStreetMap)
 
 The places integration is shared with the Daily Travel Briefing below.
 
