@@ -2,6 +2,8 @@ from flask import Blueprint, current_app, jsonify, request
 
 from app.routes.route_protection import token_required
 from app.routes.util import calculate_time_zone_offset, get_local_currency
+from app.services import ai_usage_service
+from db import db
 
 user_bp = Blueprint('user', __name__)
 
@@ -26,3 +28,15 @@ def get_user_data(current_user):
             # return jsonify({'error': 'Failed to determine user location data'}), 500
             return jsonify({'userId' : current_user, 'offset': user_time_zone_offset, 'localCurrency': currencyInfo}), 200
     return jsonify({'userId' : current_user, 'offset': user_time_zone_offset, 'localCurrency': currencyInfo}), 200
+
+
+@user_bp.route('/ai-costs', methods=['GET'])
+@token_required
+def get_ai_costs(current_user):
+    """What the user's AI requests have cost: in total and per feature (USD)."""
+    try:
+        return jsonify(ai_usage_service.summary(current_user)), 200
+    except Exception:
+        current_app.logger.exception("Unexpected error in get_ai_costs")
+        db.session.rollback()
+        return jsonify({'error': 'Internal server error'}), 500

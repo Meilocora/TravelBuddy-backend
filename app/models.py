@@ -22,6 +22,7 @@ class User(BaseModel):
     places_to_visit: Mapped[list['PlaceToVisit']] = relationship('PlaceToVisit', back_populates='user', cascade='all, delete-orphan')
     media: Mapped[list['Medium']] = relationship('Medium',back_populates='user',cascade='all, delete-orphan')
     currencies: Mapped[list['Currency']] = relationship('Currency', back_populates='user', cascade='all, delete-orphan')
+    ai_usages: Mapped[list['AiUsage']] = relationship('AiUsage', back_populates='user', cascade='all, delete-orphan')
 
 class Journey(BaseModel):
     __tablename__ = 'journeys'
@@ -311,3 +312,24 @@ class Currency(BaseModel):
 
     # Define the relationship to the parent
     user: Mapped['User'] = relationship('User', back_populates='currencies')
+
+class AiUsage(BaseModel):
+    """
+    One paid AI request (e.g. place suggestions): what it was for, which
+    model answered and what it cost, so the app can show the total.
+    """
+    __tablename__ = 'ai_usages'
+    __table_args__: ClassVar[dict] = {'extend_existing': True}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    feature: Mapped[str] = mapped_column(String(40), nullable=False)
+    model: Mapped[str] = mapped_column(String(60), nullable=False)
+    cost_usd: Mapped[float] = mapped_column(Float, nullable=False)
+    # UTC, without time zone like the other timestamps
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+    # Foreign key to the parent
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
+
+    # Define the relationship to the parent
+    user: Mapped['User'] = relationship('User', back_populates='ai_usages')

@@ -21,6 +21,7 @@ from app.routes.util import (
     formatDateTimeToString,
     formatDateToString,
 )
+from app.services import ai_usage_service
 from db import db
 
 
@@ -303,3 +304,19 @@ def fetch_media(current_user, storage_type):
     except Exception:
         current_app.logger.exception("Unexpected error in fetch_media")
         return None
+
+
+def save_ai_usage(user_id, feature, model, cost_usd):
+    """
+    Stores what an AI request cost and commits it.
+
+    The AI answer has already been paid for at this point, so a database
+    error must not cost the user the answer: it is logged and the request
+    goes on. The cost is then missing from the total.
+    """
+    try:
+        ai_usage_service.record(user_id, feature, model, cost_usd)
+        db.session.commit()
+    except Exception:
+        current_app.logger.exception("Could not save the AI usage")
+        db.session.rollback()

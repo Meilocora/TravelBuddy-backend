@@ -72,6 +72,7 @@ erDiagram
     USER ||--o{ PLACE_TO_VISIT : owns
     USER ||--o{ MEDIUM : owns
     USER ||--o{ CURRENCY : owns
+    USER ||--o{ AI_USAGE : "pays for"
 
     JOURNEY }o--o{ CUSTOM_COUNTRY : includes
 
@@ -102,6 +103,8 @@ erDiagram
   accommodation, activities and spendings; the journey's spent money is the
   sum of its stages.
 - Removing a country from a journey deletes the stages in that country.
+- **AI usage:** every paid AI request is stored with its feature, model and
+  cost in USD, so the app can show the total (see [AI costs](#ai-costs)).
 
 The API of the stage model is described in [docs/api-stages.md](docs/api-stages.md).
 Until December 2026 journeys had two levels, major stages (one per country)
@@ -176,6 +179,22 @@ accepted, so the cost can always be shown. When prices change, update
 
 A request usually takes 30 seconds to a minute, mostly for the spaced
 OpenStreetMap searches and Claude's rounds.
+
+### AI costs
+
+Every AI request that reached Claude is stored in the `ai_usages` table: the
+feature (`place_suggestions`), the model and the cost in USD. Failed attempts
+are stored too if they cost anything. `GET /user/ai-costs` returns the totals,
+which the app shows in the profile stats:
+
+```json
+{"totalUsd": 0.042, "requests": 5,
+ "byFeature": {"place_suggestions": {"totalUsd": 0.042, "requests": 5}}}
+```
+
+The costs are computed from the list prices in the code (see above), not taken
+from the Anthropic invoice, so small differences are possible. The exact
+amounts are in the usage and cost pages of the Anthropic Console.
 
 ---
 
@@ -352,7 +371,7 @@ TravelBuddy-backend/
 │   │   └── util.py               # Date parsing, cost calculation, geo and currency helpers
 │   │
 │   ├── services/
-│   │   ├── *_service.py          # Business logic for journeys and stages (no commit)
+│   │   ├── *_service.py          # Business logic (journeys, stages, AI features); no commit
 │   │   └── errors.py             # NotFoundError, ValidationFailed
 │   │
 │   ├── validation/               # Form validation per resource
@@ -670,8 +689,8 @@ saved as places to visit and linked to the country automatically.
 
 - [x] Endpoint returning suggestions for a country, with name, description, coordinates and link (Claude + OpenStreetMap)
 - [x] Chosen suggestions are saved one by one through `create-place`, like manually added places
-- [ ] Suggestion list with confirm buttons (frontend)
-- [ ] Per-user limits, as every request costs money
+- [x] Suggestion list with confirm buttons (frontend)
+- [x] The cost of every request is stored and shown as a total in the profile stats
 
 The places integration is shared with the Daily Travel Briefing below.
 
