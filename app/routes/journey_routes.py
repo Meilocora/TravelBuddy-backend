@@ -1,12 +1,16 @@
 
+from datetime import date
+
 from flask import Blueprint, current_app, jsonify, request
 
 from app.models import Costs, Spendings, Stage
-from app.routes.db_util import fetch_journeys
+from app.routes.db_util import fetch_journeys, save_ai_usage
+from app.routes.resource_access import get_user_journey
 from app.routes.route_protection import token_required
 from app.routes.util import formatDateToString
-from app.services import journey_service
+from app.services import ai_usage_service, journey_analysis_service, journey_service
 from app.services.errors import NotFoundError, ValidationFailed
+from app.services.journey_analysis_service import AnalysisFailed, AnalysisUnavailable
 from db import db
 
 journey_bp = Blueprint('journey', __name__)
@@ -129,3 +133,63 @@ def delete_journey(current_user, journeyId):
         return jsonify({
             "error": "Internal server error"
         }), 500
+
+
+@journey_bp.route('/analyze-journey/<int:journeyId>', methods=['POST'])
+@token_required
+def analyze_journey(current_user, journeyId):
+    """
+    AI review of the journey's route and schedule.
+
+    Returns a summary and findings (problems and suggestions). Nothing is
+    changed; the response includes the cost in USD (``costUsd``), also on
+    failure.
+    """
+    try:
+        journey = get_user_journey(current_user, journeyId)
+        if journey is None:
+            return jsonify({'error': 'Journey not found'}), 404
+        if not journey.stages:
+            return jsonify({'error': 'Add stages to the journey before analysing it.'}), 400
+
+        overview = journey_analysis_service.journey_overview(journey)
+        # End the read transaction so no database connection is held
+        # while Claude works, which can take a minute.
+        db.session.rollback()
+    except Exception:
+        current_app.logger.exception("Unexpected error in analyze_journey")
+        db.session.rollback()
+        return jsonify({'error': 'Internal server error'}), 500
+
+    try:
+        result = journey_analysis_service.analyze_journey(overview, date.today())
+    except AnalysisUnavailable as error:
+        return jsonify({'error': str(error)}), 503
+    except AnalysisFailed as error:
+        current_app.logger.warning("AI journey analysis failed: %s", error, exc_info=True)
+        if error.cost_usd > 0:
+            # A failed attempt that reached Claude was still paid for
+            save_ai_usage(
+                current_user,
+                ai_usage_service.JOURNEY_ANALYSIS,
+                journey_analysis_service.configured_model(),
+                error.cost_usd,
+            )
+        return jsonify({'error': str(error), 'costUsd': error.cost_usd}), 502
+    except Exception:
+        current_app.logger.exception("Unexpected error in analyze_journey")
+        return jsonify({'error': 'Internal server error'}), 500
+
+    save_ai_usage(current_user, ai_usage_service.JOURNEY_ANALYSIS, result.model, result.cost_usd)
+    current_app.logger.info(
+        "AI journey analysis: %d findings, %s, $%.4f",
+        len(result.findings),
+        result.model,
+        result.cost_usd,
+    )
+    return jsonify({
+        'summary': result.summary,
+        'findings': result.findings,
+        'costUsd': result.cost_usd,
+        'model': result.model,
+    }), 200

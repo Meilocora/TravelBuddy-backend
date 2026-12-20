@@ -46,7 +46,7 @@ Creating, updating and deleting journeys and stages goes through a **service lay
 | **Authentication**  | JWT access & refresh tokens (PyJWT), bcrypt           |
 | **Database**        | PostgreSQL (Neon in production, Docker locally, CI tests), SQLite (local tests) |
 | **Geo & Currency**  | geopy, timezonefinder, countryinfo, CurrencyConverter |
-| **AI**              | Claude API (`anthropic` SDK): Claude Haiku 5.5; places checked in OpenStreetMap (Nominatim) |
+| **AI**              | Claude API (`anthropic` SDK): Claude Haiku 5.5 for place suggestions (checked in OpenStreetMap / Nominatim), Claude Sonnet 5.5 for the journey analysis |
 | **Testing**         | pytest, pytest-cov                                    |
 | **Static Analysis** | Ruff                                                  |
 | **CI**              | GitHub Actions                                        |
@@ -175,15 +175,46 @@ one cent. To try a stronger model without a code change, set
 `PLACE_SUGGESTIONS_MODEL` to `claude-sonnet-5-5` (about $0.10 to $0.20) or
 `claude-opus-5-5` (about $0.20 to $0.40); only models listed in `PRICES` are
 accepted, so the cost can always be shown. When prices change, update
-`PRICES` in `app/services/place_suggestion_service.py`.
+`PRICES` in `app/services/claude_common.py`.
 
 A request usually takes 30 seconds to a minute, mostly for the spaced
 OpenStreetMap searches and Claude's rounds.
 
+### AI journey analysis
+
+`POST /journey/analyze-journey/<journeyId>` asks Claude (Claude Sonnet 5.5 by
+default) to review the **route and schedule** of a journey: the order of the
+stages, the days per stage, the travel between stages and gaps or overlaps in
+the dates. Budget and bookings are left out on purpose. Nothing is changed:
+the app shows the result as a report, and the traveller decides what to
+change.
+
+The backend sends the journey as JSON (stages in order with their dates, how
+the traveller arrives at each stage, accommodations, activities and assigned
+places, plus today's date so finished stages are not criticised). The answer
+is forced into a JSON schema with
+[structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs),
+so it can always be parsed. The code is in
+`app/services/journey_analysis_service.py`.
+
+| Status | Meaning |
+| ------ | ------- |
+| 200 | `{"summary": "...", "findings": [{"severity": "problem" or "suggestion", "title", "details", "stages": ["Kyoto"]}], "costUsd": 0.06, "model": "claude-sonnet-5-5"}` |
+| 400 | The journey has no stages yet |
+| 404 | The journey does not exist or belongs to another user |
+| 502 | Claude could not be reached or returned no usable analysis; `costUsd` says what the attempt still cost |
+| 503 | `ANTHROPIC_API_KEY` is not set, or `JOURNEY_ANALYSIS_MODEL` names a model without known prices |
+
+`stages` only contains titles of the journey's stages, so the app can link
+them. An analysis takes about 20 seconds to a minute and costs roughly 3 to
+10 cents with Claude Sonnet 5.5, depending on the size of the journey; set
+`JOURNEY_ANALYSIS_MODEL=claude-haiku-5-5` for well under a cent, or
+`claude-opus-5-5` for about twice the Sonnet price.
+
 ### AI costs
 
 Every AI request that reached Claude is stored in the `ai_usages` table: the
-feature (`place_suggestions`), the model and the cost in USD. Failed attempts
+feature (`place_suggestions` or `journey_analysis`), the model and the cost in USD. Failed attempts
 are stored too if they cost anything. `GET /user/ai-costs` returns the totals,
 which the app shows in the profile stats:
 
@@ -498,8 +529,9 @@ Configure the required environment variables:
 
 ```env
 GOOGLE_API_KEY=your_google_api_key
-ANTHROPIC_API_KEY=your_anthropic_api_key   # optional, for AI place suggestions
+ANTHROPIC_API_KEY=your_anthropic_api_key   # optional, for the AI features
 PLACE_SUGGESTIONS_MODEL=claude-haiku-5-5   # optional, the default
+JOURNEY_ANALYSIS_MODEL=claude-sonnet-5-5   # optional, the default
 HOST=127.0.0.1
 SECRET_KEY=your_secure_secret_key
 SQLALCHEMY_DATABASE_URI=your_database_connection_string
@@ -590,7 +622,7 @@ Render region, as every query crosses between the two.
 | ------- | ----- |
 | Build command | `pip install -r requirements.txt` |
 | Start command | `flask --app server:create_app db upgrade && gunicorn --bind 0.0.0.0:$PORT --threads 4 "server:create_app()"` |
-| Environment | `SQLALCHEMY_DATABASE_URI` (Neon connection string including `?sslmode=require`), `SECRET_KEY`, `GOOGLE_API_KEY`, optionally `ANTHROPIC_API_KEY` for AI place suggestions and `PLACE_SUGGESTIONS_MODEL` to change their model |
+| Environment | `SQLALCHEMY_DATABASE_URI` (Neon connection string including `?sslmode=require`), `SECRET_KEY`, `GOOGLE_API_KEY`, optionally `ANTHROPIC_API_KEY` for the AI features, and `PLACE_SUGGESTIONS_MODEL` / `JOURNEY_ANALYSIS_MODEL` to change their models |
 
 `.python-version` sets the Python version on Render (a `PYTHON_VERSION`
 environment variable would override it). To raise it, change `.python-version`,
