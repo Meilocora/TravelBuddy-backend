@@ -20,12 +20,19 @@ OpenStreetMap searches are free.
 """
 
 import json
-import os
 from dataclasses import dataclass
 
 import anthropic
 
 from app.services import osm_search
+from app.services.claude_common import (
+    PRICES,
+    create_client,
+    fallback_options,
+    is_configured,
+    model_from_env,
+    response_cost,
+)
 from app.services.errors import ServiceError
 
 DEFAULT_MODEL = "claude-haiku-5-5"
@@ -40,35 +47,6 @@ REQUEST_TIMEOUT_SECONDS = 120
 
 # A suggestion this close to a place the user already has is the same place.
 SAME_PLACE_METERS = 150
-
-# If a safety classifier declines, the API reruns the request on a fallback
-# model chosen by refusal category instead of returning an empty answer.
-# Claude Haiku 5.5 has no server-side fallback, so it is sent only for these.
-FALLBACK_BETA = "server-side-fallback-2026-07-01"
-MODELS_WITH_FALLBACK = {"claude-opus-5-5", "claude-sonnet-5-5"}
-
-
-@dataclass(frozen=True)
-class ModelPrice:
-    """USD per million tokens. Cache writes (5 minutes) cost 1.25 x input."""
-
-    input: float
-    output: float
-    cache_read: float
-
-
-# Claude API list prices. Claude Haiku 5.5 costs more once a single request's
-# prompt exceeds 100K tokens; its cache read price is assumed at 0.1 x input.
-PRICES = {
-    "claude-haiku-5-5": ModelPrice(input=0.10, output=0.50, cache_read=0.01),
-    "claude-sonnet-5-5": ModelPrice(input=2.00, output=10.00, cache_read=0.10),
-    "claude-opus-5-5": ModelPrice(input=4.00, output=20.00, cache_read=0.20),
-}
-LONG_PROMPT_TOKENS = 100_000
-LONG_PROMPT_PRICES = {
-    "claude-haiku-5-5": ModelPrice(input=0.50, output=2.50, cache_read=0.05),
-}
-CACHE_WRITE_FACTOR = 1.25
 
 # Limits from PlaceValidation, so every suggestion can be saved unchanged.
 NAME_MIN_LENGTH = 3
@@ -181,47 +159,11 @@ class SuggestionResult:
 
 def configured_model() -> str:
     """The model from the environment, or the default."""
-    return os.getenv(MODEL_ENV_VAR, "").strip() or DEFAULT_MODEL
-
-
-def response_cost(response, model: str) -> float:
-    """
-    USD cost of one API response, from its reported usage.
-
-    If a fallback model answered, ``response.model`` names it and its
-    prices are used. Unknown models are priced like the requested one.
-    """
-    usage = getattr(response, "usage", None)
-    if usage is None:
-        return 0.0
-
-    input_tokens = getattr(usage, "input_tokens", 0) or 0
-    output_tokens = getattr(usage, "output_tokens", 0) or 0
-    cache_write = getattr(usage, "cache_creation_input_tokens", 0) or 0
-    cache_read = getattr(usage, "cache_read_input_tokens", 0) or 0
-
-    served_by = getattr(response, "model", None)
-    model = served_by if served_by in PRICES else model
-    price = PRICES[model]
-    if input_tokens + cache_write + cache_read > LONG_PROMPT_TOKENS:
-        price = LONG_PROMPT_PRICES.get(model, price)
-
-    return (
-        input_tokens * price.input
-        + cache_write * price.input * CACHE_WRITE_FACTOR
-        + cache_read * price.cache_read
-        + output_tokens * price.output
-    ) / 1_000_000
-
-
-def is_configured() -> bool:
-    """True if an Anthropic API key is set for this server."""
-    return bool(os.getenv("ANTHROPIC_API_KEY"))
+    return model_from_env(MODEL_ENV_VAR, DEFAULT_MODEL)
 
 
 def _create_client() -> anthropic.Anthropic:
-    # The client reads ANTHROPIC_API_KEY from the environment.
-    return anthropic.Anthropic(timeout=REQUEST_TIMEOUT_SECONDS, max_retries=1)
+    return create_client(REQUEST_TIMEOUT_SECONDS)
 
 
 def build_prompt(country_name: str, existing_place_names: list[str], wishes: str | None) -> str:
@@ -323,7 +265,7 @@ def _run_conversation(client, prompt: str, model: str, finder: _PlaceFinder, cos
     back in a single user message, as the tool use protocol expects.
     """
     messages = [{"role": "user", "content": prompt}]
-    extra = {"betas": [FALLBACK_BETA], "fallbacks": "default"} if model in MODELS_WITH_FALLBACK else {}
+    extra = fallback_options(model)
 
     for _ in range(MAX_ROUNDS):
         response = client.beta.messages.create(
