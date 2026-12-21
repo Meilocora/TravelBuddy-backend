@@ -86,6 +86,7 @@ erDiagram
     STAGE }o--o{ PLACE_TO_VISIT : includes
 
     JOURNEY ||--o| COSTS : tracks
+    JOURNEY ||--o{ JOURNEY_ANALYSIS : "reviewed in"
     STAGE ||--o| COSTS : tracks
 
     COSTS ||--o{ SPENDING : contains
@@ -185,9 +186,14 @@ OpenStreetMap searches and Claude's rounds.
 `POST /journey/analyze-journey/<journeyId>` asks Claude (Claude Sonnet 5.5 by
 default) to review the **route and schedule** of a journey: the order of the
 stages, the days per stage, the travel between stages and gaps or overlaps in
-the dates. Budget and bookings are left out on purpose. Nothing is changed:
-the app shows the result as a report, and the traveller decides what to
-change.
+the dates. Budget and bookings are left out on purpose. The journey is not
+changed: the app shows the result as a report, and the traveller decides what
+to change.
+
+Every report is saved in the `journey_analyses` table and deleted together
+with its journey. `GET /journey/get-analyses/<journeyId>` returns the latest
+10 as `{"analyses": [...]}`, newest first and in the same format as below, so
+the app can show them again without a new, paid request.
 
 The backend sends the journey as JSON (stages in order with their dates, how
 the traveller arrives at each stage, accommodations, activities and assigned
@@ -199,14 +205,15 @@ so it can always be parsed. The code is in
 
 | Status | Meaning |
 | ------ | ------- |
-| 200 | `{"summary": "...", "findings": [{"severity": "problem" or "suggestion", "title", "details", "stages": ["Kyoto"]}], "costUsd": 0.06, "model": "claude-sonnet-5-5"}` |
+| 200 | `{"summary": "...", "findings": [{"severity": "problem" or "suggestion", "title", "details", "stages": ["Kyoto"], "stageIds": [12]}], "costUsd": 0.06, "model": "claude-sonnet-5-5", "id": 3, "createdAt": "2026-12-21T10:15:00Z"}`. `id` and `createdAt` are missing if the report could not be saved |
 | 400 | The journey has no stages yet |
 | 404 | The journey does not exist or belongs to another user |
 | 502 | Claude could not be reached or returned no usable analysis; `costUsd` says what the attempt still cost |
 | 503 | `ANTHROPIC_API_KEY` is not set, or `JOURNEY_ANALYSIS_MODEL` names a model without known prices |
 
-`stages` only contains titles of the journey's stages, so the app can link
-them. An analysis takes about 20 seconds to a minute and costs roughly 3 to
+`stages` only contains titles of the journey's stages. `stageIds` holds their
+ids in the same order, so the app can open a stage from a report even after it
+was renamed. An analysis takes about 20 seconds to a minute and costs roughly 3 to
 10 cents with Claude Sonnet 5.5, depending on the size of the journey; set
 `JOURNEY_ANALYSIS_MODEL=claude-haiku-5-5` for well under a cent, or
 `claude-opus-5-5` for about twice the Sonnet price.

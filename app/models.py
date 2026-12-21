@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import ClassVar
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from db import BaseModel
@@ -39,6 +39,7 @@ class Journey(BaseModel):
     # Define relationships to children
     stages: Mapped[list['Stage']] = relationship('Stage', back_populates='journey', cascade='all, delete-orphan', order_by='Stage.position')
     costs: Mapped['Costs'] = relationship('Costs', back_populates='journey', uselist=False, cascade='all, delete-orphan')
+    analyses: Mapped[list['JourneyAnalysis']] = relationship('JourneyAnalysis', back_populates='journey', cascade='all, delete-orphan')
     
     # Foreign keys to the parent
     user_id: Mapped[int] = mapped_column(Integer, ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
@@ -333,3 +334,28 @@ class AiUsage(BaseModel):
 
     # Define the relationship to the parent
     user: Mapped['User'] = relationship('User', back_populates='ai_usages')
+
+
+class JourneyAnalysis(BaseModel):
+    """
+    A saved AI report on a journey's route and schedule, so it can be opened
+    again without paying for a new one.
+    """
+    __tablename__ = 'journey_analyses'
+    __table_args__: ClassVar[dict] = {'extend_existing': True}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    # [{severity, title, details, stages: [title], stageIds: [id]}], as the
+    # app shows them. Always read and written as a whole, hence no own table.
+    findings: Mapped[list] = mapped_column(JSON, nullable=False)
+    model: Mapped[str] = mapped_column(String(60), nullable=False)
+    cost_usd: Mapped[float] = mapped_column(Float, nullable=False)
+    # UTC, without time zone like the other timestamps
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+    # Foreign key to the parent
+    journey_id: Mapped[int] = mapped_column(Integer, ForeignKey('journeys.id', ondelete='CASCADE'), nullable=False, index=True)
+
+    # Define the relationship to the parent
+    journey: Mapped['Journey'] = relationship('Journey', back_populates='analyses')

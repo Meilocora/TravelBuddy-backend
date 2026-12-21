@@ -141,9 +141,9 @@ def analyze_journey(current_user, journeyId):
     """
     AI review of the journey's route and schedule.
 
-    Returns a summary and findings (problems and suggestions). Nothing is
-    changed; the response includes the cost in USD (``costUsd``), also on
-    failure.
+    Returns a summary and findings (problems and suggestions) and saves them
+    as a report (see ``get_analyses``). The journey itself is not changed; the
+    response includes the cost in USD (``costUsd``), also on failure.
     """
     try:
         journey = get_user_journey(current_user, journeyId)
@@ -153,6 +153,7 @@ def analyze_journey(current_user, journeyId):
             return jsonify({'error': 'Add stages to the journey before analysing it.'}), 400
 
         overview = journey_analysis_service.journey_overview(journey)
+        stage_ids = journey_analysis_service.stage_ids_by_title(journey)
         # End the read transaction so no database connection is held
         # while Claude works, which can take a minute.
         db.session.rollback()
@@ -187,9 +188,36 @@ def analyze_journey(current_user, journeyId):
         result.model,
         result.cost_usd,
     )
-    return jsonify({
-        'summary': result.summary,
-        'findings': result.findings,
-        'costUsd': result.cost_usd,
-        'model': result.model,
-    }), 200
+    result.findings = journey_analysis_service.add_stage_ids(result.findings, stage_ids)
+
+    try:
+        analysis = journey_analysis_service.save_analysis(journeyId, result)
+        db.session.commit()
+        return jsonify(journey_analysis_service.analysis_to_dict(analysis)), 200
+    except Exception:
+        # The report is already paid for, so the user gets it even if it
+        # could not be saved (e.g. the journey was deleted meanwhile).
+        current_app.logger.exception("Could not save the journey analysis")
+        db.session.rollback()
+        return jsonify({
+            'summary': result.summary,
+            'findings': result.findings,
+            'costUsd': result.cost_usd,
+            'model': result.model,
+        }), 200
+
+
+@journey_bp.route('/get-analyses/<int:journeyId>', methods=['GET'])
+@token_required
+def get_analyses(current_user, journeyId):
+    """The saved AI reports of a journey, newest first. Costs nothing."""
+    try:
+        if get_user_journey(current_user, journeyId) is None:
+            return jsonify({'error': 'Journey not found'}), 404
+        analyses = journey_analysis_service.saved_analyses(journeyId)
+        return jsonify({
+            'analyses': [journey_analysis_service.analysis_to_dict(analysis) for analysis in analyses],
+        }), 200
+    except Exception:
+        current_app.logger.exception("Unexpected error in get_analyses")
+        return jsonify({'error': 'Internal server error'}), 500
