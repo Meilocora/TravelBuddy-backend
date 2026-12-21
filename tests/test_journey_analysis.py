@@ -7,14 +7,14 @@ turned into findings, without calling the API.
 """
 
 import json
-from datetime import date
+from datetime import date, datetime
 from types import SimpleNamespace
 
 import anthropic
 import httpx2
 import pytest
 
-from app.models import AiUsage, Journey, Stage
+from app.models import AiUsage, Journey, JourneyAnalysis, Stage
 from app.services import journey_analysis_service as service
 from app.services.journey_analysis_service import (
     AnalysisFailed,
@@ -356,3 +356,111 @@ def test_route_maps_service_errors(
     if status == 502:
         assert response.get_json()["costUsd"] == error.cost_usd
     assert len(db.session.execute(db.select(AiUsage)).scalars().all()) == saved
+
+
+# ---------------------------------------------------------------------------
+# Saved reports: GET /journey/get-analyses/<journeyId>
+# ---------------------------------------------------------------------------
+
+
+def _saved(client, auth_header, data):
+    return client.get(
+        f"/journey/get-analyses/{data['journey_id']}", headers=auth_header(data["user_id"])
+    )
+
+
+def _all_reports():
+    return db.session.execute(db.select(JourneyAnalysis)).scalars().all()
+
+
+def _add_report(journey_id, day, summary="Fine."):
+    report = JourneyAnalysis(
+        journey_id=journey_id, summary=summary, findings=[], model="claude-sonnet-5-5",
+        cost_usd=0.05, created_at=datetime(2026, 12, day, 10, 15),
+    )
+    db.session.add(report)
+    db.session.commit()
+    return report
+
+
+def test_analysis_is_saved_and_can_be_read_again(client, auth_header, route_graph_data, fake_service):
+    created = _analyze(client, auth_header, route_graph_data).get_json()
+
+    response = _saved(client, auth_header, route_graph_data)
+
+    assert response.status_code == 200
+    # Exactly what the app got the first time, without asking Claude again
+    assert response.get_json() == {"analyses": [created]}
+    assert len(fake_service) == 1
+    stage = db.session.execute(db.select(Stage).filter_by(title="Berlin")).scalar_one()
+    assert created["findings"][0]["stageIds"] == [stage.id]
+    assert created["createdAt"].endswith("Z")
+
+
+def test_saved_reports_are_newest_first_and_limited(client, auth_header, route_graph_data):
+    for day in range(1, 13):
+        _add_report(route_graph_data["journey_id"], day, summary=f"Day {day}")
+
+    analyses = _saved(client, auth_header, route_graph_data).get_json()["analyses"]
+
+    assert [item["summary"] for item in analyses] == [f"Day {day}" for day in range(12, 2, -1)]
+    assert analyses[0]["createdAt"] == "2026-12-12T10:15:00Z"
+
+
+def test_journey_without_reports_returns_an_empty_list(client, auth_header, route_graph_data):
+    assert _saved(client, auth_header, route_graph_data).get_json() == {"analyses": []}
+
+
+def test_saved_reports_need_login_and_the_own_journey(client, auth_header, route_graph_data):
+    url = f"/journey/get-analyses/{route_graph_data['journey_id']}"
+
+    assert client.get(url).status_code == 401
+    assert client.get(url, headers=auth_header(route_graph_data["user_id"] + 1)).status_code == 404
+
+
+def test_failed_analysis_saves_no_report(client, auth_header, route_graph_data, monkeypatch):
+    def failing(*_args):
+        raise AnalysisFailed("declined", 0.03)
+
+    monkeypatch.setattr(service, "analyze_journey", failing)
+
+    assert _analyze(client, auth_header, route_graph_data).status_code == 502
+    assert _all_reports() == []
+
+
+def test_paid_report_is_returned_even_if_saving_fails(
+    client, auth_header, route_graph_data, fake_service, monkeypatch
+):
+    def failing(*_args):
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(service, "save_analysis", failing)
+
+    response = _analyze(client, auth_header, route_graph_data)
+
+    assert response.status_code == 200
+    assert response.get_json()["summary"] == "Fine."
+    assert "id" not in response.get_json()
+    # The cost was committed before, so it still counts
+    assert len(db.session.execute(db.select(AiUsage)).scalars().all()) == 1
+
+
+def test_deleting_a_journey_deletes_its_reports(client, auth_header, route_graph_data):
+    _add_report(route_graph_data["journey_id"], 1)
+
+    response = client.delete(
+        f"/journey/delete-journey/{route_graph_data['journey_id']}",
+        headers=auth_header(route_graph_data["user_id"]),
+    )
+
+    assert response.status_code == 200
+    assert _all_reports() == []
+
+
+def test_stage_ids_follow_the_titles_and_the_first_duplicate_wins():
+    journey = Journey(stages=[Stage(id=1, title="Tokyo"), Stage(id=2, title="Kyoto"), Stage(id=3, title="Tokyo")])
+
+    ids = service.stage_ids_by_title(journey)
+    [finding] = service.add_stage_ids([_finding(stages=("Kyoto", "Tokyo"))], ids)
+
+    assert finding["stageIds"] == [2, 1]

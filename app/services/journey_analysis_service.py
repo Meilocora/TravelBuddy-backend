@@ -7,16 +7,21 @@ places) and returns a short summary plus findings: problems in the route or
 the schedule and concrete suggestions to improve them. The answer is forced
 into a JSON schema (structured outputs), so it can always be parsed.
 
-Nothing is changed or saved: the app shows the findings as a report and the
+The journey is not changed: the app shows the findings as a report and the
 traveller decides what to change. Every result carries its cost in USD.
+
+Reports are saved per journey (``save_analysis``), so the app can show them
+again without a new, paid request. See ``app.services`` for the conventions:
+saving only flushes, the caller commits.
 """
 
 import json
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 
 import anthropic
 
+from app.models import JourneyAnalysis
 from app.services.claude_common import (
     PRICES,
     create_client,
@@ -26,6 +31,7 @@ from app.services.claude_common import (
     response_cost,
 )
 from app.services.errors import ServiceError
+from db import db
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
 # Overrides the model without a code change, e.g. "claude-haiku-5-5".
@@ -34,6 +40,8 @@ REQUEST_TIMEOUT_SECONDS = 180
 MAX_TOKENS = 16000
 
 MAX_FINDINGS = 10
+# Older reports stay in the database, but the app only gets the latest ones.
+MAX_SAVED_ANALYSES = 10
 SUMMARY_MAX_LENGTH = 600
 TITLE_MAX_LENGTH = 100
 DETAILS_MAX_LENGTH = 600
@@ -302,3 +310,63 @@ def analyze_journey(
         raise AnalysisFailed("The AI did not return a usable analysis.", cost)
 
     return AnalysisResult(summary=summary, findings=findings, cost_usd=cost, model=model)
+
+
+def stage_ids_by_title(journey) -> dict[str, int]:
+    """Stage title -> id. If a title occurs twice, the first stage wins."""
+    ids: dict[str, int] = {}
+    for stage in journey.stages:
+        ids.setdefault(stage.title, stage.id)
+    return ids
+
+
+def add_stage_ids(findings: list[dict], stage_ids: dict[str, int]) -> list[dict]:
+    """
+    Adds ``stageIds`` in the order of ``stages`` to every finding.
+
+    Claude only knows titles. The ids let the app open a stage from a saved
+    report even after the stage was renamed.
+    """
+    return [
+        {**finding, "stageIds": [stage_ids.get(title) for title in finding["stages"]]}
+        for finding in findings
+    ]
+
+
+def save_analysis(journey_id: int, result: AnalysisResult) -> JourneyAnalysis:
+    """Adds a report to the journey and returns it."""
+    analysis = JourneyAnalysis(
+        journey_id=journey_id,
+        summary=result.summary,
+        findings=result.findings,
+        model=result.model,
+        cost_usd=result.cost_usd,
+        created_at=datetime.now(UTC).replace(tzinfo=None),
+    )
+    db.session.add(analysis)
+    db.session.flush()
+    return analysis
+
+
+def saved_analyses(journey_id: int) -> list[JourneyAnalysis]:
+    """The latest reports of a journey, newest first."""
+    return list(
+        db.session.execute(
+            db.select(JourneyAnalysis)
+            .where(JourneyAnalysis.journey_id == journey_id)
+            .order_by(JourneyAnalysis.created_at.desc(), JourneyAnalysis.id.desc())
+            .limit(MAX_SAVED_ANALYSES)
+        ).scalars()
+    )
+
+
+def analysis_to_dict(analysis: JourneyAnalysis) -> dict:
+    """A saved report as the app gets it; ``createdAt`` is marked as UTC."""
+    return {
+        "id": analysis.id,
+        "summary": analysis.summary,
+        "findings": analysis.findings,
+        "costUsd": analysis.cost_usd,
+        "model": analysis.model,
+        "createdAt": analysis.created_at.isoformat(timespec="seconds") + "Z",
+    }
