@@ -3,4 +3,4 @@
 pytest
 pytest-cov
 # Pinned: new Ruff releases add rules, which would turn CI red without a code change
-ruff==0.17.7
+ruff==0.17.8
