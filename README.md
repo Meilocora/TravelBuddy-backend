@@ -65,6 +65,10 @@ the journey's start date. Consecutive stages share their travel day: a stage
 lasts from its arrival day to its departure day, which is the arrival day of
 the next stage.
 
+Journey names and stage titles must not repeat among a user's own journeys
+and stages (the validators check this; the database enforces unique journey
+names per user). Different users can use the same names.
+
 ```mermaid
 erDiagram
     USER ||--o{ JOURNEY : owns

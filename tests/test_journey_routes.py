@@ -9,8 +9,17 @@ from datetime import datetime, timedelta
 
 import pytest
 from helpers import field, raise_error, stub_validation
+from sqlalchemy.exc import IntegrityError
 
-from app.models import Costs, CustomCountry, Journey, Spendings, Stage, Transportation
+from app.models import (
+    Costs,
+    CustomCountry,
+    Journey,
+    Spendings,
+    Stage,
+    Transportation,
+    User,
+)
 from db import db
 
 ROUTES = "app.routes.journey_routes"
@@ -355,3 +364,54 @@ def test_delete_journey_commit_error_returns_500(client, auth_header, route_grap
     )
 
     assert response.status_code == 500
+
+
+# ---------------------------------------------------------------------------
+# Journey names are unique per user
+# ---------------------------------------------------------------------------
+
+
+def _user(username):
+    user = User(username=username, email=f"{username}@example.com", password="StrongPwd1!")
+    db.session.add(user)
+    db.session.commit()
+    return user.id
+
+
+def _journey(user_id, name):
+    return Journey(
+        name=name,
+        scheduled_start_time=datetime(2027, 5, 1),
+        duration_days=3,
+        countries="Germany",
+        user_id=user_id,
+    )
+
+
+def test_two_users_can_use_the_same_journey_name(client, auth_header, app):
+    """The real validation runs: the name only has to be new among the user's own titles."""
+    first, second = _user("first"), _user("second")
+
+    for user_id in (first, second):
+        response = client.post(
+            "/journey/create-journey",
+            json=_journey_payload(name="Japan 2027"),
+            headers=auth_header(user_id),
+        )
+        assert response.status_code == 201
+
+    assert db.session.execute(
+        db.select(db.func.count()).select_from(Journey).filter_by(name="Japan 2027")
+    ).scalar_one() == 2
+
+
+def test_same_user_same_journey_name_is_rejected_by_the_database(app):
+    """Safety net behind the validators, e.g. for two requests at the same time."""
+    user_id = _user("planner")
+    db.session.add(_journey(user_id, "Japan 2027"))
+    db.session.commit()
+
+    db.session.add(_journey(user_id, "Japan 2027"))
+    with pytest.raises(IntegrityError):
+        db.session.commit()
+    db.session.rollback()
