@@ -354,6 +354,7 @@ def suggest_places(
     wishes: str | None = None,
     client: anthropic.Anthropic | None = None,
     search=osm_search.search,
+    model: str | None = None,
 ) -> SuggestionResult:
     """
     Asks Claude for places to visit in ``country_name``.
@@ -363,9 +364,9 @@ def suggest_places(
     (``{name, description, latitude, longitude, link}``) with their cost.
     Raises ``SuggestionsUnavailable`` without an API key or for a model
     without known prices, and ``SuggestionsFailed`` if Claude cannot deliver
-    usable suggestions.
+    usable suggestions. ``model`` defaults to the configured model.
     """
-    model = configured_model()
+    model = model or configured_model()
     if model not in PRICES:
         raise SuggestionsUnavailable(f"Unknown model for AI suggestions: {model}")
     if client is None:

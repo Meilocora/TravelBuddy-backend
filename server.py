@@ -14,6 +14,7 @@ from app.routes.place_routes import place_bp
 from app.routes.spending_routes import spending_bp
 from app.routes.stage_routes import stage_bp
 from app.routes.transportation_routes import transportation_bp
+from app.routes.trip_planner_routes import trip_planner_bp
 from app.routes.user_routes import user_bp
 from db import db, migrate
 
@@ -120,6 +121,11 @@ def create_app(config=None):
     app.register_blueprint(
         currency_bp,
         url_prefix="/currency"
+    )
+
+    app.register_blueprint(
+        trip_planner_bp,
+        url_prefix="/trip-planner"
     )
 
     return app

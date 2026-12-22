@@ -77,6 +77,7 @@ erDiagram
     USER ||--o{ MEDIUM : owns
     USER ||--o{ CURRENCY : owns
     USER ||--o{ AI_USAGE : "pays for"
+    USER ||--o{ TRIP_PLAN : "plans with the agent"
 
     JOURNEY }o--o{ CUSTOM_COUNTRY : includes
 
@@ -91,6 +92,7 @@ erDiagram
 
     JOURNEY ||--o| COSTS : tracks
     JOURNEY ||--o{ JOURNEY_ANALYSIS : "reviewed in"
+    JOURNEY |o--o{ TRIP_PLAN : "imported from"
     STAGE ||--o| COSTS : tracks
 
     COSTS ||--o{ SPENDING : contains
@@ -134,14 +136,16 @@ The API is separated into Flask blueprints based on domain responsibilities.
 | Spendings      | `/spending`       |
 | Media          | `/medium`         |
 | Currencies     | `/currency`       |
+| Trip planner   | `/trip-planner`   |
 
 The individual routes provide CRUD operations as well as domain-specific actions such as stage reordering, resource linking and travel-related data processing.
 
 ### AI place suggestions
 
 `POST /place-to-visit/suggest-places/<countryId>` returns 8 suggested places to
-visit in one of the user's countries. The optional body `{"wishes": "..."}`
-(at most 300 characters, e.g. "hiking and food markets") steers the choice.
+visit in one of the user's countries. The optional body `{"wishes": "...", "modelTier": "cheap"}`
+steers the choice with wishes (at most 300 characters, e.g. "hiking and food
+markets") and picks the model (see [AI model choice](#ai-model-choice)).
 Nothing is saved: the app shows the suggestions as a checklist and saves the
 chosen ones through `create-place`.
 
@@ -190,8 +194,9 @@ OpenStreetMap searches and Claude's rounds.
 `POST /journey/analyze-journey/<journeyId>` asks Claude (Claude Sonnet 5.5 by
 default) to review the **route and schedule** of a journey: the order of the
 stages, the days per stage, the travel between stages and gaps or overlaps in
-the dates. Budget and bookings are left out on purpose. The journey is not
-changed: the app shows the result as a report, and the traveller decides what
+the dates. The optional body `{"modelTier": "cheap" | "premium"}` picks the
+model (see [AI model choice](#ai-model-choice)). Budget and bookings are left
+out on purpose. The journey is not changed: the app shows the result as a report, and the traveller decides what
 to change.
 
 Every report is saved in the `journey_analyses` table and deleted together
@@ -225,7 +230,7 @@ was renamed. An analysis takes about 20 seconds to a minute and costs roughly 3 
 ### AI costs
 
 Every AI request that reached Claude is stored in the `ai_usages` table: the
-feature (`place_suggestions` or `journey_analysis`), the model and the cost in USD. Failed attempts
+feature (`place_suggestions`, `journey_analysis` or `trip_planner`), the model and the cost in USD. Failed attempts
 are stored too if they cost anything. `GET /user/ai-costs` returns the totals,
 which the app shows in the profile stats:
 
@@ -237,6 +242,26 @@ which the app shows in the profile stats:
 The costs are computed from the list prices in the code (see above), not taken
 from the Anthropic invoice, so small differences are possible. The exact
 amounts are in the usage and cost pages of the Anthropic Console.
+
+### AI model choice
+
+Every AI request can name a **model tier**: `"modelTier": "cheap"` or
+`"premium"` in its body. The app offers it as a switch per feature. The cheap
+model is the one the feature used before the choice existed; premium is the
+next, more capable and more expensive one:
+
+| Feature | `cheap` | `premium` |
+| ------- | ------- | --------- |
+| Place suggestions | Claude Haiku 5.5 (about 1 cent) | Claude Sonnet 5.5 (about 10 to 20 cents) |
+| Journey analysis | Claude Sonnet 5.5 (about 3 to 10 cents) | Claude Opus 5.5 (about twice that) |
+| Trip planner | Claude Sonnet 5.5 | Claude Opus 5.5 (about twice that) |
+
+`GET /user/ai-models` returns this table as
+`{"models": {"place_suggestions": {"cheap": "claude-haiku-5-5", "premium": "claude-sonnet-5-5"}, ...}}`.
+An unknown tier returns 400. Requests without a tier (older app versions)
+use the feature's configured model: the cheap one, unless
+`PLACE_SUGGESTIONS_MODEL`, `JOURNEY_ANALYSIS_MODEL` or `TRIP_PLANNER_MODEL`
+names another. The table is in `app/services/ai_models.py`.
 
 ### Trip draft import
 
@@ -281,6 +306,48 @@ write such drafts; until then they can be written by hand. No AI is involved.
 | 201 | `{"journeyId": 42}` |
 | 200 | Dry run: `{"valid": true}`, nothing saved |
 | 400 | `{"errors": [{"location": "stages[0].transportations[1].start_time", "messages": ["..."]}]}`: the errors of all parts at once. Parts of an invalid stage are checked once the stage itself is valid; an invalid journey stops the check |
+
+### Trip planning agent
+
+A chat in which Claude plans a journey with the user and writes it as a
+trip draft (see above). The user reviews the draft in the app and imports it;
+until then nothing in the journey tables changes.
+
+**How it works** (`app/services/trip_planner_service.py`): each message
+starts an agent turn. Claude can use five tools:
+
+| Tool | Runs on | Does |
+| ---- | ------- | ---- |
+| `web_search`, `web_fetch` | Anthropic's servers | Research routes, accommodations, connections and activities |
+| `get_user_context` | this backend | Today's date, the user's journeys (dates, stage titles) and countries |
+| `geocode` | this backend | Coordinates from OpenStreetMap (at most 40 searches per turn) |
+| `save_draft` | this backend | Saves the draft and checks it with a dry run of the real import; the errors go back to Claude, which fixes them and saves again |
+
+No tool can change a journey, so text on a web page that tries to steer
+Claude (prompt injection) can at most change the draft, which the user sees
+before importing it. The turn ends when Claude answers the user, after at
+most 30 responses. The conversation is stored in the `trip_plans` table in
+the form the Claude API needs (tool calls and search results included), so
+the next message continues where the last one stopped. Prompt caching makes
+the repeated part of the conversation cheap.
+
+| Endpoint | Does |
+| -------- | ---- |
+| `POST /trip-planner/plans` | Starts a chat: `{"message": "...", "modelTier": "cheap"}` → 201 `{"plan", "reply", "costUsd", "model"}`. The plan is saved only if the first turn succeeds |
+| `POST /trip-planner/plans/<id>/messages` | Continues the chat (same body and answer, 200); 409 after the import |
+| `GET /trip-planner/plans` | `{"plans": [{id, title, status, hasDraft, journeyId, costUsd, createdAt, updatedAt}]}`, newest first |
+| `GET /trip-planner/plans/<id>` | `{"plan": {..., "chat": [{role, text, createdAt}], "draft", "draftErrors"}}` |
+| `POST /trip-planner/plans/<id>/import` | Creates the journey from the draft in one transaction → 201 `{"journeyId"}`; 400 with `errors` if the draft is missing or not valid (anymore), 409 if already imported |
+| `DELETE /trip-planner/plans/<id>` | Deletes the chat; an imported journey stays |
+
+A failed turn returns 502 with `costUsd` and leaves the plan as it was, so
+the message can be sent again; 503 means `ANTHROPIC_API_KEY` is not set.
+Messages are at most 2,000 characters. **Duration and cost:** a turn with
+research takes one to a few minutes. Web searches cost $0.01 each on top of
+the tokens. A full planning turn with Claude Sonnet 5.5 costs very roughly
+20 cents to a dollar, depending on the length of the trip and the research;
+answers to a short question cost a few cents. These are estimates: every
+answer carries its real `costUsd`, and the costs appear in the profile stats.
 
 ---
 
@@ -362,6 +429,7 @@ migration `0003` runs instead.
 | `tests/test_<resource>_routes.py`    | Endpoint tests per blueprint, grouped by endpoint          |
 | `tests/test_services.py`             | Transaction behavior and errors of the service layer       |
 | `tests/test_trip_import.py`          | Importing hand-written trip drafts, including rollback     |
+| `tests/test_trip_planner.py`         | The planning agent's loop with a fake Claude, and its endpoints |
 | `tests/test_database_setup.py`       | Guards that the test database enforces foreign keys        |
 | `tests/test_passwords.py`            | Password hashing, including passwords over 72 bytes        |
 | `tests/test_server.py`               | Engine options and the PostgreSQL driver in database URLs  |
@@ -589,6 +657,7 @@ GOOGLE_API_KEY=your_google_api_key
 ANTHROPIC_API_KEY=your_anthropic_api_key   # optional, for the AI features
 PLACE_SUGGESTIONS_MODEL=claude-haiku-5-5   # optional, the default
 JOURNEY_ANALYSIS_MODEL=claude-sonnet-5-5   # optional, the default
+TRIP_PLANNER_MODEL=claude-sonnet-5-5       # optional, the default
 HOST=127.0.0.1
 SECRET_KEY=your_secure_secret_key
 SQLALCHEMY_DATABASE_URI=your_database_connection_string
@@ -679,7 +748,7 @@ Render region, as every query crosses between the two.
 | ------- | ----- |
 | Build command | `pip install -r requirements.txt` |
 | Start command | `flask --app server:create_app db upgrade && gunicorn --bind 0.0.0.0:$PORT --threads 4 "server:create_app()"` |
-| Environment | `SQLALCHEMY_DATABASE_URI` (Neon connection string including `?sslmode=require`), `SECRET_KEY`, `GOOGLE_API_KEY`, optionally `ANTHROPIC_API_KEY` for the AI features, and `PLACE_SUGGESTIONS_MODEL` / `JOURNEY_ANALYSIS_MODEL` to change their models |
+| Environment | `SQLALCHEMY_DATABASE_URI` (Neon connection string including `?sslmode=require`), `SECRET_KEY`, `GOOGLE_API_KEY`, optionally `ANTHROPIC_API_KEY` for the AI features, and `PLACE_SUGGESTIONS_MODEL` / `JOURNEY_ANALYSIS_MODEL` / `TRIP_PLANNER_MODEL` for requests without a model tier |
 
 `.python-version` sets the Python version on Render (a `PYTHON_VERSION`
 environment variable would override it). To raise it, change `.python-version`,
@@ -852,14 +921,14 @@ Design principles:
 #### Draft & import
 
 - [x] Trip draft schema (Pydantic) mirroring journey → stages → accommodation, activities, transportation, places to visit, with source URLs
-- [ ] `trip_drafts` table (user, chat session, plan as JSON, status), built together with the agent's chat sessions
+- [x] `trip_plans` table (user, chat, draft as JSON, status), built together with the agent's chat sessions
 - [x] Endpoint to import a confirmed draft in one transaction, testable with hand-written drafts before any LLM is involved (`POST /journey/import-draft`, with a dry run)
 
 #### Agent
 
-- [ ] Agent with read and draft tools only (`get_user_context`, `save_draft`, `validate_draft`); no tool that commits
-- [ ] Web research with web search and web fetch, including sources in the draft
-- [ ] Geocoding of places and accommodations in the backend
+- [x] Agent with read and draft tools only (`get_user_context`, `geocode`, `save_draft`, which also validates); no tool that commits
+- [x] Web research with web search and web fetch, including sources in the draft
+- [x] Geocoding of places and accommodations in the backend
 - [ ] Chat UI with streaming and progress updates (frontend / Expo)
 - [ ] Editing existing journeys via chat, with the draft shown as a diff against the journey
 

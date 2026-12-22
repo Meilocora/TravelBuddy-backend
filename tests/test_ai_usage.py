@@ -115,7 +115,7 @@ def test_successful_suggestions_are_saved(client, auth_header, route_graph_data,
     monkeypatch.setattr(
         place_suggestion_service,
         "suggest_places",
-        lambda *_args: SuggestionResult(suggestions=[], cost_usd=0.012, model="claude-haiku-5-5"),
+        lambda *_args, **_kwargs: SuggestionResult(suggestions=[], cost_usd=0.012, model="claude-haiku-5-5"),
     )
 
     response = _suggest(client, auth_header, route_graph_data)
@@ -132,7 +132,7 @@ def test_failed_suggestions_are_saved_only_when_they_cost_something(
 ):
     # With cost 0 Claude was never reached (e.g. network error), so there
     # is nothing to count.
-    def failing(*_args):
+    def failing(*_args, **_kwargs):
         raise SuggestionsFailed("nope", cost)
 
     monkeypatch.setattr(place_suggestion_service, "suggest_places", failing)
@@ -147,7 +147,7 @@ def test_a_failing_save_does_not_cost_the_answer(client, auth_header, route_grap
     monkeypatch.setattr(
         place_suggestion_service,
         "suggest_places",
-        lambda *_args: SuggestionResult(suggestions=[], cost_usd=0.012, model="claude-haiku-5-5"),
+        lambda *_args, **_kwargs: SuggestionResult(suggestions=[], cost_usd=0.012, model="claude-haiku-5-5"),
     )
 
     def broken_record(*_args):
@@ -159,3 +159,13 @@ def test_a_failing_save_does_not_cost_the_answer(client, auth_header, route_grap
 
     assert response.status_code == 200
     assert response.get_json()["costUsd"] == 0.012
+
+
+def test_ai_models_lists_cheap_and_premium_per_feature(client, auth_header, route_graph_data):
+    response = client.get("/user/ai-models", headers=auth_header(route_graph_data["user_id"]))
+
+    assert response.status_code == 200
+    models = response.get_json()["models"]
+    assert models["place_suggestions"] == {"cheap": "claude-haiku-5-5", "premium": "claude-sonnet-5-5"}
+    assert models["journey_analysis"] == {"cheap": "claude-sonnet-5-5", "premium": "claude-opus-5-5"}
+    assert models["trip_planner"] == {"cheap": "claude-sonnet-5-5", "premium": "claude-opus-5-5"}

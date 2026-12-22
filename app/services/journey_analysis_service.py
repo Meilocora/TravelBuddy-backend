@@ -254,6 +254,7 @@ def analyze_journey(
     overview: dict,
     today: date,
     client: anthropic.Anthropic | None = None,
+    model: str | None = None,
 ) -> AnalysisResult:
     """
     Asks Claude to review the route and schedule of a journey.
@@ -262,9 +263,9 @@ def analyze_journey(
     findings (``{severity, title, details, stages}``) with their cost.
     Raises ``AnalysisUnavailable`` without an API key or for a model without
     known prices, and ``AnalysisFailed`` if Claude cannot deliver a usable
-    analysis.
+    analysis. ``model`` defaults to the configured model.
     """
-    model = configured_model()
+    model = model or configured_model()
     if model not in PRICES:
         raise AnalysisUnavailable(f"Unknown model for the journey analysis: {model}")
     if client is None:

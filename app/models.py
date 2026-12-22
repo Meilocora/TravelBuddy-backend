@@ -33,6 +33,7 @@ class User(BaseModel):
     media: Mapped[list['Medium']] = relationship('Medium',back_populates='user',cascade='all, delete-orphan')
     currencies: Mapped[list['Currency']] = relationship('Currency', back_populates='user', cascade='all, delete-orphan')
     ai_usages: Mapped[list['AiUsage']] = relationship('AiUsage', back_populates='user', cascade='all, delete-orphan')
+    trip_plans: Mapped[list['TripPlan']] = relationship('TripPlan', back_populates='user', cascade='all, delete-orphan')
 
 class Journey(BaseModel):
     __tablename__ = 'journeys'
@@ -373,3 +374,40 @@ class JourneyAnalysis(BaseModel):
 
     # Define the relationship to the parent
     journey: Mapped['Journey'] = relationship('Journey', back_populates='analyses')
+
+
+class TripPlan(BaseModel):
+    """
+    A chat with the trip planning agent and the trip draft it wrote.
+
+    The draft becomes a journey only when the user imports it; until then
+    nothing in the journey tables changes.
+    """
+    __tablename__ = 'trip_plans'
+    __table_args__: ClassVar[dict] = {'extend_existing': True}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    title: Mapped[str] = mapped_column(String(100), nullable=False)
+    # 'planning' while the chat goes on, 'imported' once the journey exists
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    # The conversation as the Claude API needs it again (tool calls, search
+    # results ...), read and written as a whole
+    messages: Mapped[list] = mapped_column(JSON, nullable=False)
+    # What the app shows: [{role: 'user' | 'assistant', text, createdAt}]
+    chat: Mapped[list] = mapped_column(JSON, nullable=False)
+    # The latest trip draft (see app.services.trip_draft) and its errors
+    draft: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    draft_errors: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # Sum of all turns, in USD
+    cost_usd: Mapped[float] = mapped_column(Float, nullable=False)
+    # UTC, without time zone like the other timestamps
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+    # Foreign keys to the parents
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
+    # The imported journey; deleting the journey keeps the chat
+    journey_id: Mapped[int | None] = mapped_column(Integer, ForeignKey('journeys.id', ondelete='SET NULL'), nullable=True)
+
+    # Define the relationship to the parent
+    user: Mapped['User'] = relationship('User', back_populates='trip_plans')
