@@ -8,9 +8,15 @@ from app.routes.db_util import fetch_journeys, save_ai_usage
 from app.routes.resource_access import get_user_journey
 from app.routes.route_protection import token_required
 from app.routes.util import formatDateToString
-from app.services import ai_usage_service, journey_analysis_service, journey_service
+from app.services import (
+    ai_usage_service,
+    journey_analysis_service,
+    journey_service,
+    trip_import_service,
+)
 from app.services.errors import NotFoundError, ValidationFailed
 from app.services.journey_analysis_service import AnalysisFailed, AnalysisUnavailable
+from app.services.trip_import_service import DraftRejected
 from db import db
 
 journey_bp = Blueprint('journey', __name__)
@@ -220,4 +226,33 @@ def get_analyses(current_user, journeyId):
         }), 200
     except Exception:
         current_app.logger.exception("Unexpected error in get_analyses")
+        return jsonify({'error': 'Internal server error'}), 500
+
+
+@journey_bp.route('/import-draft', methods=['POST'])
+@token_required
+def import_draft(current_user):
+    """
+    Creates a journey with all its parts from a trip draft, in one transaction.
+
+    With ``?dryRun=true`` the draft is only checked and nothing is saved.
+    Errors of all parts are returned together as ``errors``.
+    """
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({'errors': [{'location': '', 'messages': ['Expected a JSON object']}]}), 400
+
+    try:
+        journey = trip_import_service.import_draft(current_user, payload)
+        if request.args.get('dryRun') == 'true':
+            db.session.rollback()
+            return jsonify({'valid': True}), 200
+        db.session.commit()
+        return jsonify({'journeyId': journey.id}), 201
+    except DraftRejected as error:
+        db.session.rollback()
+        return jsonify({'errors': error.errors}), 400
+    except Exception:
+        current_app.logger.exception("Unexpected error in import_draft")
+        db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
