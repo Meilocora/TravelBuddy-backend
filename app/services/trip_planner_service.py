@@ -25,7 +25,7 @@ import anthropic
 
 from app.models import CustomCountry, Journey, TripPlan
 from app.services import osm_search, trip_import_service
-from app.services.ai_models import OPUS, SONNET
+from app.services.ai_models import FABLE, OPUS, SONNET
 from app.services.claude_common import (
     PRICES,
     create_client,
@@ -40,10 +40,10 @@ from app.services.trip_import_service import DraftRejected
 from db import db
 
 DEFAULT_MODEL = SONNET
-# Overrides the model of requests without a model tier
+# Overrides the model of requests that name none
 MODEL_ENV_VAR = "TRIP_PLANNER_MODEL"
-# The premium model plans more thoroughly; the cheap one at medium effort
-EFFORT = {OPUS: "high"}
+# The most capable models plan more thoroughly; the others at medium effort
+EFFORT = {FABLE: "high", OPUS: "high"}
 DEFAULT_EFFORT = "medium"
 
 # One round is one Claude response, including resumed server-tool pauses

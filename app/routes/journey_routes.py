@@ -151,16 +151,13 @@ def analyze_journey(current_user, journeyId):
     Returns a summary and findings (problems and suggestions) and saves them
     as a report (see ``get_analyses``). The journey itself is not changed; the
     response includes the cost in USD (``costUsd``), also on failure.
-    Body (optional): ``{"modelTier": "cheap" | "premium"}``.
+    Body (optional): ``{"model": "<model id>"}``, one of ``ai_models.MODEL_IDS``.
     """
     try:
-        tier = ai_models.parse_tier((request.get_json(silent=True) or {}).get('modelTier'))
-    except ai_models.InvalidTier as error:
+        chosen = ai_models.parse_model((request.get_json(silent=True) or {}).get('model'))
+    except ai_models.InvalidModel as error:
         return jsonify({'error': str(error)}), 400
-    model = (
-        ai_models.model_for(ai_usage_service.JOURNEY_ANALYSIS, tier)
-        or journey_analysis_service.configured_model()
-    )
+    model = chosen or journey_analysis_service.configured_model()
 
     try:
         journey = get_user_journey(current_user, journeyId)

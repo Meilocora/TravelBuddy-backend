@@ -354,7 +354,7 @@ def test_a_message_continues_the_saved_conversation(client, auth_header, user_id
     plan_id = _start(client, headers).get_json()["plan"]["id"]
 
     response = client.post(
-        f"{URL}/{plan_id}/messages", json={"message": "Cheaper hotels", "modelTier": "premium"}, headers=headers,
+        f"{URL}/{plan_id}/messages", json={"message": "Cheaper hotels", "model": "claude-opus-5-5"}, headers=headers,
     )
 
     assert response.status_code == 200
@@ -448,7 +448,7 @@ def test_another_users_plan_is_not_found(client, auth_header, user_id, fake_turn
 
 @pytest.mark.parametrize(
     "body",
-    [{}, {"message": "   "}, {"message": "x" * 2001}, {"message": "Plan", "modelTier": "gold"}],
+    [{}, {"message": "   "}, {"message": "x" * 2001}, {"message": "Plan", "model": "gold"}],
 )
 def test_invalid_requests_are_rejected(client, auth_header, user_id, fake_turn, body):
     response = client.post(URL, json=body, headers=auth_header(user_id))

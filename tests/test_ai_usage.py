@@ -161,11 +161,32 @@ def test_a_failing_save_does_not_cost_the_answer(client, auth_header, route_grap
     assert response.get_json()["costUsd"] == 0.012
 
 
-def test_ai_models_lists_cheap_and_premium_per_feature(client, auth_header, route_graph_data):
+def test_ai_models_lists_the_models_by_capability_with_costs(client, auth_header, route_graph_data, monkeypatch):
+    monkeypatch.delenv("PLACE_SUGGESTIONS_MODEL", raising=False)
+    monkeypatch.setenv("TRIP_PLANNER_MODEL", "claude-opus-5-5")
+
     response = client.get("/user/ai-models", headers=auth_header(route_graph_data["user_id"]))
 
     assert response.status_code == 200
-    models = response.get_json()["models"]
-    assert models["place_suggestions"] == {"cheap": "claude-haiku-5-5", "premium": "claude-sonnet-5-5"}
-    assert models["journey_analysis"] == {"cheap": "claude-sonnet-5-5", "premium": "claude-opus-5-5"}
-    assert models["trip_planner"] == {"cheap": "claude-sonnet-5-5", "premium": "claude-opus-5-5"}
+    body = response.get_json()
+    assert [model["id"] for model in body["models"]] == [
+        "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+    ]
+    assert all(model["name"] and model["description"] for model in body["models"])
+    features = body["features"]
+    assert features["place_suggestions"]["default"] == "claude-haiku-5-5"
+    assert features["trip_planner"]["default"] == "claude-opus-5-5"  # from the environment
+    for feature in ("place_suggestions", "journey_analysis", "trip_planner"):
+        costs = [features[feature]["estimatedCostUsd"][model["id"]] for model in body["models"]]
+        # The more capable model never costs less
+        assert costs == sorted(costs, reverse=True)
+        assert all(cost > 0 for cost in costs)
+
+
+def test_cost_estimates_match_the_known_ranges():
+    """The estimates the app shows stay in line with the README."""
+    from app.services import ai_models
+
+    assert 0.005 <= ai_models.estimate_cost("place_suggestions", "claude-haiku-5-5") <= 0.02
+    assert 0.03 <= ai_models.estimate_cost("journey_analysis", "claude-sonnet-5-5") <= 0.10
+    assert 0.20 <= ai_models.estimate_cost("trip_planner", "claude-sonnet-5-5") <= 1.00

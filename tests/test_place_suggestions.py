@@ -469,15 +469,15 @@ def test_route_returns_suggestions_cost_and_attribution(
 
 
 @pytest.mark.parametrize(
-    ("tier", "model"),
-    [("cheap", "claude-haiku-5-5"), ("premium", "claude-sonnet-5-5"), (None, "claude-haiku-5-5")],
+    ("chosen", "model"),
+    [("claude-fable-5-2", "claude-fable-5-2"), ("claude-haiku-5-5", "claude-haiku-5-5"), (None, "claude-haiku-5-5")],
 )
-def test_route_uses_the_model_of_the_chosen_tier(
-    client, auth_header, route_graph_data, fake_service, monkeypatch, tier, model
+def test_route_uses_the_chosen_model(
+    client, auth_header, route_graph_data, fake_service, monkeypatch, chosen, model
 ):
-    """Without a tier (older app versions) the configured model is used."""
+    """Without a model (older app versions) the configured one is used."""
     monkeypatch.delenv(service.MODEL_ENV_VAR, raising=False)
-    body = {"modelTier": tier} if tier else {}
+    body = {"model": chosen} if chosen else {}
 
     response = client.post(
         f"{ROUTE}/{route_graph_data['custom_country_id']}",
@@ -489,10 +489,11 @@ def test_route_uses_the_model_of_the_chosen_tier(
     assert fake_service.models == [model]
 
 
-def test_route_rejects_an_unknown_tier(client, auth_header, route_graph_data, fake_service):
+@pytest.mark.parametrize("chosen", ["gpt-5", "claude-sonnet-4-6", 42])
+def test_route_rejects_a_model_that_is_not_offered(client, auth_header, route_graph_data, fake_service, chosen):
     response = client.post(
         f"{ROUTE}/{route_graph_data['custom_country_id']}",
-        json={"modelTier": "gold"},
+        json={"model": chosen},
         headers=auth_header(route_graph_data["user_id"]),
     )
 

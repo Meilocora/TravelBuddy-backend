@@ -143,7 +143,7 @@ The individual routes provide CRUD operations as well as domain-specific actions
 ### AI place suggestions
 
 `POST /place-to-visit/suggest-places/<countryId>` returns 8 suggested places to
-visit in one of the user's countries. The optional body `{"wishes": "...", "modelTier": "cheap"}`
+visit in one of the user's countries. The optional body `{"wishes": "...", "model": "claude-haiku-5-5"}`
 steers the choice with wishes (at most 300 characters, e.g. "hiking and food
 markets") and picks the model (see [AI model choice](#ai-model-choice)).
 Nothing is saved: the app shows the suggestions as a checklist and saves the
@@ -194,7 +194,7 @@ OpenStreetMap searches and Claude's rounds.
 `POST /journey/analyze-journey/<journeyId>` asks Claude (Claude Sonnet 5.5 by
 default) to review the **route and schedule** of a journey: the order of the
 stages, the days per stage, the travel between stages and gaps or overlaps in
-the dates. The optional body `{"modelTier": "cheap" | "premium"}` picks the
+the dates. The optional body `{"model": "<model id>"}` picks the
 model (see [AI model choice](#ai-model-choice)). Budget and bookings are left
 out on purpose. The journey is not changed: the app shows the result as a report, and the traveller decides what
 to change.
@@ -245,23 +245,38 @@ amounts are in the usage and cost pages of the Anthropic Console.
 
 ### AI model choice
 
-Every AI request can name a **model tier**: `"modelTier": "cheap"` or
-`"premium"` in its body. The app offers it as a switch per feature. The cheap
-model is the one the feature used before the choice existed; premium is the
-next, more capable and more expensive one:
-
-| Feature | `cheap` | `premium` |
-| ------- | ------- | --------- |
-| Place suggestions | Claude Haiku 5.5 (about 1 cent) | Claude Sonnet 5.5 (about 10 to 20 cents) |
-| Journey analysis | Claude Sonnet 5.5 (about 3 to 10 cents) | Claude Opus 5.5 (about twice that) |
-| Trip planner | Claude Sonnet 5.5 | Claude Opus 5.5 (about twice that) |
-
-`GET /user/ai-models` returns this table as
-`{"models": {"place_suggestions": {"cheap": "claude-haiku-5-5", "premium": "claude-sonnet-5-5"}, ...}}`.
-An unknown tier returns 400. Requests without a tier (older app versions)
-use the feature's configured model: the cheap one, unless
+Every AI request can name the Claude model it runs on: `"model": "<model id>"`
+in its body. The app offers a model picker per feature. Requests without a
+model (older app versions) use the feature's default, which
 `PLACE_SUGGESTIONS_MODEL`, `JOURNEY_ANALYSIS_MODEL` or `TRIP_PLANNER_MODEL`
-names another. The table is in `app/services/ai_models.py`.
+can override. A model that is not offered returns 400.
+
+Rough cost of one typical request, most capable model first:
+
+| Model | Place suggestions | Journey analysis | Trip planner (one planning turn) |
+| ----- | ----------------- | ---------------- | -------------------------------- |
+| `claude-fable-5-2` | ~64 ¢ | ~32 ¢ | ~$2.30 |
+| `claude-opus-5-5` | ~32 ¢ | ~16 ¢ | ~$1.20 |
+| `claude-sonnet-5-5` | ~16 ¢ | ~8 ¢ (default) | ~63 ¢ (default) |
+| `claude-haiku-5-5` | ~1 ¢ (default) | under 1 ¢ | ~11 ¢ |
+
+The estimates come from the list prices and a typical token use per feature
+(`TYPICAL_USAGE` in `app/services/ai_models.py`); every answer reports its
+real `costUsd`. `GET /user/ai-models` returns the models with a short comment
+and these estimates:
+
+```json
+{
+  "models": [{"id": "claude-fable-5-2", "name": "Claude Fable 5.2", "description": "Most capable. ..."}, ...],
+  "features": {
+    "place_suggestions": {"default": "claude-haiku-5-5", "estimatedCostUsd": {"claude-fable-5-2": 0.64, ...}},
+    ...
+  }
+}
+```
+
+To offer another model, add it to `MODELS` there and its prices to `PRICES`
+in `app/services/claude_common.py`.
 
 ### Trip draft import
 
@@ -333,7 +348,7 @@ the repeated part of the conversation cheap.
 
 | Endpoint | Does |
 | -------- | ---- |
-| `POST /trip-planner/plans` | Starts a chat: `{"message": "...", "modelTier": "cheap"}` → 201 `{"plan", "reply", "costUsd", "model"}`. The plan is saved only if the first turn succeeds |
+| `POST /trip-planner/plans` | Starts a chat: `{"message": "...", "model": "claude-sonnet-5-5"}` → 201 `{"plan", "reply", "costUsd", "model"}`. The plan is saved only if the first turn succeeds |
 | `POST /trip-planner/plans/<id>/messages` | Continues the chat (same body and answer, 200); 409 after the import |
 | `GET /trip-planner/plans` | `{"plans": [{id, title, status, hasDraft, journeyId, costUsd, createdAt, updatedAt}]}`, newest first |
 | `GET /trip-planner/plans/<id>` | `{"plan": {..., "chat": [{role, text, createdAt}], "draft", "draftErrors"}}` |
@@ -748,7 +763,7 @@ Render region, as every query crosses between the two.
 | ------- | ----- |
 | Build command | `pip install -r requirements.txt` |
 | Start command | `flask --app server:create_app db upgrade && gunicorn --bind 0.0.0.0:$PORT --threads 4 "server:create_app()"` |
-| Environment | `SQLALCHEMY_DATABASE_URI` (Neon connection string including `?sslmode=require`), `SECRET_KEY`, `GOOGLE_API_KEY`, optionally `ANTHROPIC_API_KEY` for the AI features, and `PLACE_SUGGESTIONS_MODEL` / `JOURNEY_ANALYSIS_MODEL` / `TRIP_PLANNER_MODEL` for requests without a model tier |
+| Environment | `SQLALCHEMY_DATABASE_URI` (Neon connection string including `?sslmode=require`), `SECRET_KEY`, `GOOGLE_API_KEY`, optionally `ANTHROPIC_API_KEY` for the AI features, and `PLACE_SUGGESTIONS_MODEL` / `JOURNEY_ANALYSIS_MODEL` / `TRIP_PLANNER_MODEL` for requests that name no model |
 
 `.python-version` sets the Python version on Render (a `PYTHON_VERSION`
 environment variable would override it). To raise it, change `.python-version`,

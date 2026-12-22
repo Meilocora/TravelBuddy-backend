@@ -22,11 +22,7 @@ def _read_turn_request():
     """The message and the model from the body; raises ``ValueError`` for invalid input."""
     body = request.get_json(silent=True) or {}
     message = trip_planner_service.clean_message(body.get('message'))
-    tier = ai_models.parse_tier(body.get('modelTier'))
-    model = (
-        ai_models.model_for(ai_usage_service.TRIP_PLANNER, tier)
-        or trip_planner_service.configured_model()
-    )
+    model = ai_models.parse_model(body.get('model')) or trip_planner_service.configured_model()
     return message, model
 
 
@@ -64,7 +60,7 @@ def _turn_response(plan, result, status):
 @token_required
 def create_plan(current_user):
     """
-    Starts a chat with the planner. Body: ``{"message": "...", "modelTier": ...}``.
+    Starts a chat with the planner. Body: ``{"message": "...", "model": ...}``.
 
     The plan is saved only if the first turn succeeds.
     """
@@ -91,7 +87,7 @@ def create_plan(current_user):
 @trip_planner_bp.route('/plans/<int:planId>/messages', methods=['POST'])
 @token_required
 def send_message(current_user, planId):
-    """Continues the chat. Body: ``{"message": "...", "modelTier": ...}``."""
+    """Continues the chat. Body: ``{"message": "...", "model": ...}``."""
     try:
         message, model = _read_turn_request()
     except ValueError as error:

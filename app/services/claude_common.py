@@ -14,7 +14,7 @@ import anthropic
 # model chosen by refusal category instead of returning an empty answer.
 # Claude Haiku 5.5 has no server-side fallback, so it is sent only for these.
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
-MODELS_WITH_FALLBACK = {"claude-opus-5-5", "claude-sonnet-5-5"}
+MODELS_WITH_FALLBACK = {"claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5"}
 
 
 @dataclass(frozen=True)
@@ -32,6 +32,7 @@ PRICES = {
     "claude-haiku-5-5": ModelPrice(input=0.10, output=0.50, cache_read=0.01),
     "claude-sonnet-5-5": ModelPrice(input=2.00, output=10.00, cache_read=0.10),
     "claude-opus-5-5": ModelPrice(input=4.00, output=20.00, cache_read=0.20),
+    "claude-fable-5-2": ModelPrice(input=8.00, output=40.00, cache_read=0.20),
 }
 LONG_PROMPT_TOKENS = 100_000
 LONG_PROMPT_PRICES = {

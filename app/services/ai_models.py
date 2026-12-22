@@ -1,57 +1,104 @@
 """
-Which Claude model each AI feature uses: a cheap and a premium choice.
+Which Claude models the user can choose for the AI features.
 
-The app sends ``"modelTier": "cheap"`` or ``"premium"`` with every AI
-request. The cheap model is the one the feature used before the choice
-existed; premium is the next, more capable and more expensive one. Requests
-without a tier (older app versions) keep using the feature's configured
-model, which its environment variable can still override.
+The app sends ``"model": "<model id>"`` with an AI request, picked from
+``MODELS``. Requests without a model (older app versions) use the feature's
+configured model: its default, which an environment variable can override.
+
+``GET /user/ai-models`` lists the models, most capable first, with a short
+comment and a rough cost estimate per feature, so the app can show what a
+request will roughly cost before it is sent.
 """
 
+from dataclasses import dataclass
+
 from app.services import ai_usage_service
-from app.services.claude_common import PRICES
+from app.services.claude_common import PRICES, WEB_SEARCH_PRICE
 
-CHEAP = "cheap"
-PREMIUM = "premium"
-TIERS = (CHEAP, PREMIUM)
-
-HAIKU = "claude-haiku-5-5"
-SONNET = "claude-sonnet-5-5"
+FABLE = "claude-fable-5-2"
 OPUS = "claude-opus-5-5"
+SONNET = "claude-sonnet-5-5"
+HAIKU = "claude-haiku-5-5"
 
-FEATURE_MODELS = {
-    ai_usage_service.PLACE_SUGGESTIONS: {CHEAP: HAIKU, PREMIUM: SONNET},
-    ai_usage_service.JOURNEY_ANALYSIS: {CHEAP: SONNET, PREMIUM: OPUS},
-    ai_usage_service.TRIP_PLANNER: {CHEAP: SONNET, PREMIUM: OPUS},
-}
+
+@dataclass(frozen=True)
+class ModelInfo:
+    id: str
+    name: str
+    description: str
+
+
+# Most capable (and most expensive) first
+MODELS = (
+    ModelInfo(FABLE, "Claude Fable 5.2", "Most capable. For the hardest tasks; by far the most expensive."),
+    ModelInfo(OPUS, "Claude Opus 5.5", "Very capable and thorough. About twice the price of Sonnet."),
+    ModelInfo(SONNET, "Claude Sonnet 5.5", "Strong and quick. The best balance of quality and price."),
+    ModelInfo(HAIKU, "Claude Haiku 5.5", "Fastest and cheapest. Good for simple requests."),
+)
+MODEL_IDS = tuple(model.id for model in MODELS)
 
 # Every model offered must have known prices, so each result carries its cost
-assert all(model in PRICES for models in FEATURE_MODELS.values() for model in models.values())
+assert all(model_id in PRICES for model_id in MODEL_IDS)
 
 
-class InvalidTier(ValueError):
-    """The request named a tier that does not exist."""
+@dataclass(frozen=True)
+class TypicalUsage:
+    """Rough token use of one request of a feature, for the cost estimate."""
+
+    input_tokens: int
+    output_tokens: int
+    web_searches: int = 0
 
 
-def parse_tier(value) -> str | None:
-    """``None`` if no tier was sent; raises ``InvalidTier`` for an unknown one."""
+# Rough values for a typical request; the real cost comes with every answer
+TYPICAL_USAGE = {
+    ai_usage_service.PLACE_SUGGESTIONS: TypicalUsage(input_tokens=40_000, output_tokens=8_000),
+    ai_usage_service.JOURNEY_ANALYSIS: TypicalUsage(input_tokens=15_000, output_tokens=5_000),
+    # One planning turn with research; a short follow-up costs much less
+    ai_usage_service.TRIP_PLANNER: TypicalUsage(input_tokens=150_000, output_tokens=25_000, web_searches=8),
+}
+
+
+class InvalidModel(ValueError):
+    """The request named a model that cannot be chosen."""
+
+
+def parse_model(value) -> str | None:
+    """``None`` if no model was sent; raises ``InvalidModel`` for one not offered."""
     if value is None:
         return None
-    if value not in TIERS:
-        raise InvalidTier(f"modelTier must be one of: {', '.join(TIERS)}")
+    if value not in MODEL_IDS:
+        raise InvalidModel(f"model must be one of: {', '.join(MODEL_IDS)}")
     return value
 
 
-def model_for(feature: str, tier: str | None) -> str | None:
-    """The feature's model for ``tier``; ``None`` without a tier (use the configured model)."""
-    if tier is None:
-        return None
-    return FEATURE_MODELS[feature][tier]
+def estimate_cost(feature: str, model_id: str) -> float:
+    """Rough USD cost of one typical request of ``feature`` with ``model_id``."""
+    usage = TYPICAL_USAGE[feature]
+    price = PRICES[model_id]
+    tokens = usage.input_tokens * price.input + usage.output_tokens * price.output
+    return round(tokens / 1_000_000 + usage.web_searches * WEB_SEARCH_PRICE, 4)
 
 
-def catalog() -> dict:
-    """The models per feature and tier, for the app's model switch."""
+def catalog(default_models: dict[str, str]) -> dict:
+    """
+    The models for the app's model picker.
+
+    ``default_models`` maps each feature to the model it uses when the
+    request names none.
+    """
     return {
-        feature: {tier: models[tier] for tier in TIERS}
-        for feature, models in FEATURE_MODELS.items()
+        "models": [
+            {"id": model.id, "name": model.name, "description": model.description}
+            for model in MODELS
+        ],
+        "features": {
+            feature: {
+                "default": default_models[feature],
+                "estimatedCostUsd": {
+                    model_id: estimate_cost(feature, model_id) for model_id in MODEL_IDS
+                },
+            }
+            for feature in TYPICAL_USAGE
+        },
     }

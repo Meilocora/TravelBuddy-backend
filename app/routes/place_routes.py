@@ -383,7 +383,7 @@ def suggest_places(current_user, countryId):
     """
     Asks Claude for places to visit in one of the user's countries.
 
-    Body (optional): ``{"wishes": "...", "modelTier": "cheap" | "premium"}``,
+    Body (optional): ``{"wishes": "...", "model": "<model id>"}``,
     e.g. wishes "hiking and food markets".
     Nothing is saved; the app saves the chosen places via create-place.
     The response includes the cost in USD (``costUsd``), also on failure.
@@ -398,13 +398,10 @@ def suggest_places(current_user, countryId):
         if not isinstance(wishes, str):
             wishes = None
         try:
-            tier = ai_models.parse_tier(body.get('modelTier'))
-        except ai_models.InvalidTier as error:
+            chosen = ai_models.parse_model(body.get('model'))
+        except ai_models.InvalidModel as error:
             return jsonify({'error': str(error)}), 400
-        model = (
-            ai_models.model_for(ai_usage_service.PLACE_SUGGESTIONS, tier)
-            or place_suggestion_service.configured_model()
-        )
+        model = chosen or place_suggestion_service.configured_model()
 
         country_name = country.name
         # With coordinates, so a place saved under another spelling is
