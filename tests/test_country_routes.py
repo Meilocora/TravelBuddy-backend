@@ -11,6 +11,8 @@ from app.models import CustomCountry, Journey
 from db import db
 
 COUNTRY_INFO = "app.routes.country_routes.CountryInfo"
+# Creating a custom country looks the country up in the service
+SERVICE_COUNTRY_INFO = "app.services.country_service.CountryInfo"
 
 
 class FakeCountryInfo:
@@ -121,7 +123,7 @@ def test_get_custom_countries_error_returns_500(client, auth_header, route_graph
 
 def test_create_custom_country_success(client, auth_header, route_graph_data, monkeypatch):
     """A known country not yet added by the user is created."""
-    monkeypatch.setattr(COUNTRY_INFO, FakeCountryInfo)
+    monkeypatch.setattr(SERVICE_COUNTRY_INFO, FakeCountryInfo)
 
     response = client.post(
         "/country/create-custom-country",
@@ -149,7 +151,7 @@ def test_create_custom_country_already_exists(client, auth_header, route_graph_d
 
 def test_create_custom_country_unknown_country(client, auth_header, route_graph_data, monkeypatch):
     """A country name unknown to ``CountryInfo`` returns 400."""
-    monkeypatch.setattr(COUNTRY_INFO, FakeCountryInfo)
+    monkeypatch.setattr(SERVICE_COUNTRY_INFO, FakeCountryInfo)
 
     response = client.post(
         "/country/create-custom-country",
@@ -162,7 +164,7 @@ def test_create_custom_country_unknown_country(client, auth_header, route_graph_
 
 def test_create_custom_country_error_returns_500(client, auth_header, route_graph_data, monkeypatch):
     """A failing ``CountryInfo`` lookup is reported as 500."""
-    monkeypatch.setattr(COUNTRY_INFO, raise_error)
+    monkeypatch.setattr(SERVICE_COUNTRY_INFO, raise_error)
 
     response = client.post(
         "/country/create-custom-country",

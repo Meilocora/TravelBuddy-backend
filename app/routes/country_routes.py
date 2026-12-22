@@ -6,7 +6,7 @@ from flask import Blueprint, current_app, jsonify, request
 from app.models import CustomCountry, Journey, PlaceToVisit
 from app.routes.resource_access import get_user_custom_country
 from app.routes.route_protection import token_required
-from app.routes.util import safe_countryinfo_attr
+from app.services import country_service
 from db import db
 
 country_bp = Blueprint('country', __name__)
@@ -80,34 +80,15 @@ def get_custom_countries(current_user):
 def create_custom_country(current_user):
     try:
         country_name = request.get_json()['countryName']
-        country_exists = CustomCountry.query.filter_by(name=country_name, user_id=current_user).first()
-        if country_exists:
+        if country_service.find_custom_country(current_user, country_name):
             return jsonify({'error': 'Country already exists'}), 400
-        
-        if country_name.lower() not in CountryInfo().all():
+
+        if not country_service.is_known_country(country_name):
             return jsonify({'error': 'Country does not exist'}), 400
         else:
-            countryInfo = CountryInfo(country_name)           
+            new_country = country_service.create_custom_country(current_user, country_name)
+            db.session.commit()
 
-            new_country = CustomCountry(
-                name=country_name,
-                currencies = safe_countryinfo_attr(countryInfo, 'currencies', join=True),
-                languages = safe_countryinfo_attr(countryInfo, 'languages', join=True),
-                capital = safe_countryinfo_attr(countryInfo, 'capital'),
-                population = safe_countryinfo_attr(countryInfo, 'population'),
-                region = safe_countryinfo_attr(countryInfo, 'region'),
-                subregion = safe_countryinfo_attr(countryInfo, 'subregion'),
-                wiki_link = safe_countryinfo_attr(countryInfo, 'wiki'),
-                visited = False,
-                visum_regulations = None,
-                best_time_to_visit = None,
-                general_information = None,
-                user_id = current_user,
-            )
-            
-            db.session.add(new_country)
-            db.session.commit()            
-            
             response_country = {'id': new_country.id,
                                 'name': new_country.name,
                                 'currencies': new_country.currencies.split(',') if new_country.currencies else None,

@@ -234,6 +234,50 @@ The costs are computed from the list prices in the code (see above), not taken
 from the Anthropic invoice, so small differences are possible. The exact
 amounts are in the usage and cost pages of the Anthropic Console.
 
+### Trip draft import
+
+`POST /journey/import-draft` creates a complete journey from a **trip draft**:
+the journey, its stages in travel order, and per stage an accommodation,
+transportations (arrivals), activities and places to visit. It is the first
+building block of the planned trip planning agent (see Roadmap), which will
+write such drafts; until then they can be written by hand. No AI is involved.
+
+```json
+{
+  "name": "Portugal Coast", "description": "", "start_date": "2027-05-01",
+  "duration_days": 7, "budget": 2000, "countries": ["Portugal"],
+  "stages": [{
+    "title": "Lisbon", "country": "Portugal", "duration_days": 4, "budget": 800,
+    "accommodation": {"place": "Hotel Lisboa", "costs": 300, "link": "", "sources": []},
+    "transportations": [{"type": "Plane", "start_time": "2027-05-01T08:00",
+      "arrival_time": "2027-05-01T11:30", "place_of_departure": "Frankfurt Airport",
+      "departure_latitude": 50.03, "departure_longitude": 8.56,
+      "place_of_arrival": "Lisbon Airport", "arrival_latitude": 38.77,
+      "arrival_longitude": -9.13, "costs": 150}],
+    "activities": [{"name": "Tram 28 ride", "place": "Lisbon", "costs": 3}],
+    "places_to_visit": [{"name": "Belem Tower", "latitude": 38.69, "longitude": -9.22}]
+  }]
+}
+```
+
+- Dates and times are ISO 8601. Unknown keys are rejected, so a misspelled
+  field is not silently dropped. `sources` (web pages a recommendation is based
+  on) is accepted on every part but not saved yet.
+- Every part is checked with the same validators as the app's forms, so a
+  draft has to follow the same rules (title lengths, unique stage titles,
+  stages within the journey's days and budget, coordinates for transportations).
+- Countries the user does not have yet are added as custom countries. A place
+  the user already has in that country (same name, case ignored) is assigned
+  to the stage instead of being created twice.
+- Everything is saved in one transaction: if one part is invalid, nothing is
+  saved. `?dryRun=true` only checks the draft.
+
+| Status | Meaning |
+| ------ | ------- |
+| 201 | `{"journeyId": 42}` |
+| 200 | Dry run: `{"valid": true}`, nothing saved |
+| 400 | `{"errors": [{"location": "stages[0].transportations[1].start_time", "messages": ["..."]}]}`: the errors of all parts at once. Parts of an invalid stage are checked once the stage itself is valid; an invalid journey stops the check |
+
 ---
 
 ## Authentication & Authorization
@@ -313,6 +357,7 @@ migration `0003` runs instead.
 | `tests/helpers.py`                   | `field()`, `raise_error()` and `stub_validation()` helpers |
 | `tests/test_<resource>_routes.py`    | Endpoint tests per blueprint, grouped by endpoint          |
 | `tests/test_services.py`             | Transaction behavior and errors of the service layer       |
+| `tests/test_trip_import.py`          | Importing hand-written trip drafts, including rollback     |
 | `tests/test_database_setup.py`       | Guards that the test database enforces foreign keys        |
 | `tests/test_passwords.py`            | Password hashing, including passwords over 72 bytes        |
 | `tests/test_server.py`               | Engine options and the PostgreSQL driver in database URLs  |
@@ -409,7 +454,8 @@ TravelBuddy-backend/
 │   │   └── util.py               # Date parsing, cost calculation, geo and currency helpers
 │   │
 │   ├── services/
-│   │   ├── *_service.py          # Business logic (journeys, stages, AI features); no commit
+│   │   ├── *_service.py          # Business logic (journeys, stages, countries, draft import, AI features); no commit
+│   │   ├── trip_draft.py         # Trip draft schema (Pydantic) and adapter to the form format
 │   │   └── errors.py             # NotFoundError, ValidationFailed
 │   │
 │   ├── validation/               # Form validation per resource
@@ -797,13 +843,13 @@ Design principles:
 - [x] Service layer for journeys and stages that routes and the draft import share (no commit inside services)
 - [x] Enforce unique stage titles on create (previously only checked on update)
 - [x] Replace major and minor stages with one level of stages
-- [ ] Adapter from the draft schema to the validators' form format
+- [x] Adapter from the draft schema to the validators' form format
 
 #### Draft & import
 
-- [ ] Trip draft schema (Pydantic) mirroring journey → stages → accommodation, activities, transportation, places to visit, with source URLs
-- [ ] `trip_drafts` table (user, chat session, plan as JSON, status)
-- [ ] Endpoint to import a confirmed draft in one transaction, testable with hand-written drafts before any LLM is involved
+- [x] Trip draft schema (Pydantic) mirroring journey → stages → accommodation, activities, transportation, places to visit, with source URLs
+- [ ] `trip_drafts` table (user, chat session, plan as JSON, status), built together with the agent's chat sessions
+- [x] Endpoint to import a confirmed draft in one transaction, testable with hand-written drafts before any LLM is involved (`POST /journey/import-draft`, with a dry run)
 
 #### Agent
 
