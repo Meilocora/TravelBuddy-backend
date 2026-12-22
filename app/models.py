@@ -1,7 +1,17 @@
 from datetime import datetime
 from typing import ClassVar
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from db import BaseModel
@@ -26,10 +36,14 @@ class User(BaseModel):
 
 class Journey(BaseModel):
     __tablename__ = 'journeys'
-    __table_args__: ClassVar[dict] = {'extend_existing': True}
+    # A name is unique per user only; two users may both have a "Japan 2027"
+    __table_args__: ClassVar[tuple] = (
+        UniqueConstraint('user_id', 'name', name='journeys_user_id_name_key'),
+        {'extend_existing': True},
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    name: Mapped[str] = mapped_column(String, unique=True, nullable=False)
+    name: Mapped[str] = mapped_column(String, nullable=False)
     description: Mapped[str] = mapped_column(String, nullable=True)
     scheduled_start_time: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     scheduled_end_time: Mapped[datetime] = mapped_column(DateTime, nullable=True)
