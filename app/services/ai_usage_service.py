@@ -16,6 +16,7 @@ from db import db
 # Values of ``AiUsage.feature``
 PLACE_SUGGESTIONS = "place_suggestions"
 JOURNEY_ANALYSIS = "journey_analysis"
+TRIP_PLANNER = "trip_planner"
 
 
 def record(user_id: int, feature: str, model: str, cost_usd: float) -> AiUsage:

@@ -263,13 +263,19 @@ def test_prompt_contains_today_and_the_journey_as_json():
 # ---------------------------------------------------------------------------
 
 
+class _Calls(list):
+    """The recorded calls; ``models`` holds the model of each call."""
+
+
 @pytest.fixture
 def fake_service(monkeypatch):
     """Replaces the Claude call in the route and records the overviews it got."""
-    calls = []
+    calls = _Calls()
+    models = []
 
-    def fake(overview, today):
+    def fake(overview, today, model=None):
         calls.append((overview, today))
+        models.append(model)
         return AnalysisResult(
             summary="Fine.",
             findings=[_finding(stages=("Berlin",))],
@@ -278,6 +284,8 @@ def fake_service(monkeypatch):
         )
 
     monkeypatch.setattr(service, "analyze_journey", fake)
+    # The model the route chose, per call (None: the configured default)
+    calls.models = models
     return calls
 
 
@@ -286,6 +294,39 @@ def _analyze(client, auth_header, data, journey_id=None):
         f"{ROUTE}/{journey_id or data['journey_id']}",
         headers=auth_header(data["user_id"]),
     )
+
+
+@pytest.mark.parametrize(
+    ("chosen", "model"),
+    [("claude-fable-5-2", "claude-fable-5-2"), ("claude-haiku-5-5", "claude-haiku-5-5"), (None, "claude-sonnet-5-5")],
+)
+def test_route_uses_the_chosen_model(
+    client, auth_header, route_graph_data, fake_service, monkeypatch, chosen, model
+):
+    """Without a model (older app versions) the configured one is used."""
+    monkeypatch.delenv(service.MODEL_ENV_VAR, raising=False)
+    body = {"model": chosen} if chosen else {}
+
+    response = client.post(
+        f"{ROUTE}/{route_graph_data['journey_id']}",
+        json=body,
+        headers=auth_header(route_graph_data["user_id"]),
+    )
+
+    assert response.status_code == 200
+    assert fake_service.models == [model]
+
+
+@pytest.mark.parametrize("chosen", ["gpt-5", "claude-sonnet-4-6", 42])
+def test_route_rejects_a_model_that_is_not_offered(client, auth_header, route_graph_data, fake_service, chosen):
+    response = client.post(
+        f"{ROUTE}/{route_graph_data['journey_id']}",
+        json={"model": chosen},
+        headers=auth_header(route_graph_data["user_id"]),
+    )
+
+    assert response.status_code == 400
+    assert fake_service == []
 
 
 def test_route_returns_the_analysis_and_saves_its_cost(client, auth_header, route_graph_data, fake_service):
@@ -344,7 +385,7 @@ def test_route_requires_login(client, route_graph_data, fake_service):
 def test_route_maps_service_errors(
     client, auth_header, route_graph_data, monkeypatch, error, status, saved
 ):
-    def failing(*_args):
+    def failing(*_args, **_kwargs):
         raise error
 
     monkeypatch.setattr(service, "analyze_journey", failing)
@@ -419,7 +460,7 @@ def test_saved_reports_need_login_and_the_own_journey(client, auth_header, route
 
 
 def test_failed_analysis_saves_no_report(client, auth_header, route_graph_data, monkeypatch):
-    def failing(*_args):
+    def failing(*_args, **_kwargs):
         raise AnalysisFailed("declined", 0.03)
 
     monkeypatch.setattr(service, "analyze_journey", failing)
@@ -431,7 +472,7 @@ def test_failed_analysis_saves_no_report(client, auth_header, route_graph_data, 
 def test_paid_report_is_returned_even_if_saving_fails(
     client, auth_header, route_graph_data, fake_service, monkeypatch
 ):
-    def failing(*_args):
+    def failing(*_args, **_kwargs):
         raise RuntimeError("database down")
 
     monkeypatch.setattr(service, "save_analysis", failing)

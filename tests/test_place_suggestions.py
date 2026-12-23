@@ -426,13 +426,19 @@ def _suggestion():
     return {"name": "Neuschwanstein Castle", "description": "Castle", "latitude": 47.55, "longitude": 10.74, "link": ""}
 
 
+class _Calls(list):
+    """The recorded calls; ``models`` holds the model of each call."""
+
+
 @pytest.fixture
 def fake_service(monkeypatch):
     """Replaces the service call in the route and records its arguments."""
-    calls = []
+    calls = _Calls()
+    calls.models = []
 
-    def fake(country_name, existing_places, wishes):
+    def fake(country_name, existing_places, wishes, model=None):
         calls.append((country_name, existing_places, wishes))
+        calls.models.append(model)
         return SuggestionResult(suggestions=[_suggestion()], cost_usd=0.012, model="claude-haiku-5-5")
 
     monkeypatch.setattr(service, "suggest_places", fake)
@@ -460,6 +466,39 @@ def test_route_returns_suggestions_cost_and_attribution(
     assert [place["name"] for place in existing] == ["Brandenburg Gate"]
     assert {"latitude", "longitude"} <= existing[0].keys()
     assert wishes == "castles"
+
+
+@pytest.mark.parametrize(
+    ("chosen", "model"),
+    [("claude-fable-5-2", "claude-fable-5-2"), ("claude-haiku-5-5", "claude-haiku-5-5"), (None, "claude-haiku-5-5")],
+)
+def test_route_uses_the_chosen_model(
+    client, auth_header, route_graph_data, fake_service, monkeypatch, chosen, model
+):
+    """Without a model (older app versions) the configured one is used."""
+    monkeypatch.delenv(service.MODEL_ENV_VAR, raising=False)
+    body = {"model": chosen} if chosen else {}
+
+    response = client.post(
+        f"{ROUTE}/{route_graph_data['custom_country_id']}",
+        json=body,
+        headers=auth_header(route_graph_data["user_id"]),
+    )
+
+    assert response.status_code == 200
+    assert fake_service.models == [model]
+
+
+@pytest.mark.parametrize("chosen", ["gpt-5", "claude-sonnet-4-6", 42])
+def test_route_rejects_a_model_that_is_not_offered(client, auth_header, route_graph_data, fake_service, chosen):
+    response = client.post(
+        f"{ROUTE}/{route_graph_data['custom_country_id']}",
+        json={"model": chosen},
+        headers=auth_header(route_graph_data["user_id"]),
+    )
+
+    assert response.status_code == 400
+    assert fake_service == []
 
 
 def test_route_works_without_a_body(client, auth_header, route_graph_data, fake_service):
@@ -505,7 +544,7 @@ def test_route_requires_login(client, route_graph_data, fake_service):
 def test_route_maps_service_errors(
     client, auth_header, route_graph_data, monkeypatch, error, status
 ):
-    def failing(*_args):
+    def failing(*_args, **_kwargs):
         raise error
 
     monkeypatch.setattr(service, "suggest_places", failing)

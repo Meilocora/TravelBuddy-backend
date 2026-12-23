@@ -9,6 +9,7 @@ from app.routes.resource_access import get_user_journey
 from app.routes.route_protection import token_required
 from app.routes.util import formatDateToString
 from app.services import (
+    ai_models,
     ai_usage_service,
     journey_analysis_service,
     journey_service,
@@ -150,7 +151,14 @@ def analyze_journey(current_user, journeyId):
     Returns a summary and findings (problems and suggestions) and saves them
     as a report (see ``get_analyses``). The journey itself is not changed; the
     response includes the cost in USD (``costUsd``), also on failure.
+    Body (optional): ``{"model": "<model id>"}``, one of ``ai_models.MODEL_IDS``.
     """
+    try:
+        chosen = ai_models.parse_model((request.get_json(silent=True) or {}).get('model'))
+    except ai_models.InvalidModel as error:
+        return jsonify({'error': str(error)}), 400
+    model = chosen or journey_analysis_service.configured_model()
+
     try:
         journey = get_user_journey(current_user, journeyId)
         if journey is None:
@@ -169,7 +177,7 @@ def analyze_journey(current_user, journeyId):
         return jsonify({'error': 'Internal server error'}), 500
 
     try:
-        result = journey_analysis_service.analyze_journey(overview, date.today())
+        result = journey_analysis_service.analyze_journey(overview, date.today(), model=model)
     except AnalysisUnavailable as error:
         return jsonify({'error': str(error)}), 503
     except AnalysisFailed as error:
@@ -179,7 +187,7 @@ def analyze_journey(current_user, journeyId):
             save_ai_usage(
                 current_user,
                 ai_usage_service.JOURNEY_ANALYSIS,
-                journey_analysis_service.configured_model(),
+                model,
                 error.cost_usd,
             )
         return jsonify({'error': str(error), 'costUsd': error.cost_usd}), 502

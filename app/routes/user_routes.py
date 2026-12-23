@@ -2,7 +2,13 @@ from flask import Blueprint, current_app, jsonify, request
 
 from app.routes.route_protection import token_required
 from app.routes.util import calculate_time_zone_offset, get_local_currency
-from app.services import ai_usage_service
+from app.services import (
+    ai_models,
+    ai_usage_service,
+    journey_analysis_service,
+    place_suggestion_service,
+    trip_planner_service,
+)
 from db import db
 
 user_bp = Blueprint('user', __name__)
@@ -40,3 +46,15 @@ def get_ai_costs(current_user):
         current_app.logger.exception("Unexpected error in get_ai_costs")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
+
+
+@user_bp.route('/ai-models', methods=['GET'])
+@token_required
+def get_ai_models(current_user):
+    """The Claude models the user can choose, with rough costs per AI feature."""
+    defaults = {
+        ai_usage_service.PLACE_SUGGESTIONS: place_suggestion_service.configured_model(),
+        ai_usage_service.JOURNEY_ANALYSIS: journey_analysis_service.configured_model(),
+        ai_usage_service.TRIP_PLANNER: trip_planner_service.configured_model(),
+    }
+    return jsonify(ai_models.catalog(defaults)), 200

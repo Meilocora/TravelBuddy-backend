@@ -14,7 +14,7 @@ import anthropic
 # model chosen by refusal category instead of returning an empty answer.
 # Claude Haiku 5.5 has no server-side fallback, so it is sent only for these.
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
-MODELS_WITH_FALLBACK = {"claude-opus-5-5", "claude-sonnet-5-5"}
+MODELS_WITH_FALLBACK = {"claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5"}
 
 
 @dataclass(frozen=True)
@@ -32,12 +32,15 @@ PRICES = {
     "claude-haiku-5-5": ModelPrice(input=0.10, output=0.50, cache_read=0.01),
     "claude-sonnet-5-5": ModelPrice(input=2.00, output=10.00, cache_read=0.10),
     "claude-opus-5-5": ModelPrice(input=4.00, output=20.00, cache_read=0.20),
+    "claude-fable-5-2": ModelPrice(input=8.00, output=40.00, cache_read=0.20),
 }
 LONG_PROMPT_TOKENS = 100_000
 LONG_PROMPT_PRICES = {
     "claude-haiku-5-5": ModelPrice(input=0.50, output=2.50, cache_read=0.05),
 }
 CACHE_WRITE_FACTOR = 1.25
+# Web search costs $10 per 1,000 searches on top of the tokens; web fetch is free.
+WEB_SEARCH_PRICE = 0.01
 
 
 def model_from_env(env_var: str, default: str) -> str:
@@ -58,6 +61,7 @@ def response_cost(response, model: str) -> float:
 
     If a fallback model answered, ``response.model`` names it and its
     prices are used. Unknown models are priced like the requested one.
+    Web searches the response ran are added.
     """
     usage = getattr(response, "usage", None)
     if usage is None:
@@ -67,6 +71,8 @@ def response_cost(response, model: str) -> float:
     output_tokens = getattr(usage, "output_tokens", 0) or 0
     cache_write = getattr(usage, "cache_creation_input_tokens", 0) or 0
     cache_read = getattr(usage, "cache_read_input_tokens", 0) or 0
+    server_tools = getattr(usage, "server_tool_use", None)
+    web_searches = getattr(server_tools, "web_search_requests", 0) or 0
 
     served_by = getattr(response, "model", None)
     model = served_by if served_by in PRICES else model
@@ -79,7 +85,7 @@ def response_cost(response, model: str) -> float:
         + cache_write * price.input * CACHE_WRITE_FACTOR
         + cache_read * price.cache_read
         + output_tokens * price.output
-    ) / 1_000_000
+    ) / 1_000_000 + web_searches * WEB_SEARCH_PRICE
 
 
 def is_configured() -> bool:

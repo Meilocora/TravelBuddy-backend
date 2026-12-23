@@ -8,7 +8,12 @@ from app.routes.resource_access import (
     get_user_stage,
 )
 from app.routes.route_protection import token_required
-from app.services import ai_usage_service, osm_search, place_suggestion_service
+from app.services import (
+    ai_models,
+    ai_usage_service,
+    osm_search,
+    place_suggestion_service,
+)
 from app.services.place_suggestion_service import (
     SuggestionsFailed,
     SuggestionsUnavailable,
@@ -378,7 +383,8 @@ def suggest_places(current_user, countryId):
     """
     Asks Claude for places to visit in one of the user's countries.
 
-    Body (optional): ``{"wishes": "..."}``, e.g. "hiking and food markets".
+    Body (optional): ``{"wishes": "...", "model": "<model id>"}``,
+    e.g. wishes "hiking and food markets".
     Nothing is saved; the app saves the chosen places via create-place.
     The response includes the cost in USD (``costUsd``), also on failure.
     """
@@ -391,6 +397,11 @@ def suggest_places(current_user, countryId):
         wishes = body.get('wishes')
         if not isinstance(wishes, str):
             wishes = None
+        try:
+            chosen = ai_models.parse_model(body.get('model'))
+        except ai_models.InvalidModel as error:
+            return jsonify({'error': str(error)}), 400
+        model = chosen or place_suggestion_service.configured_model()
 
         country_name = country.name
         # With coordinates, so a place saved under another spelling is
@@ -412,6 +423,7 @@ def suggest_places(current_user, countryId):
             country_name,
             existing_places,
             wishes,
+            model=model,
         )
     except SuggestionsUnavailable as error:
         return jsonify({'error': str(error)}), 503
@@ -422,7 +434,7 @@ def suggest_places(current_user, countryId):
             save_ai_usage(
                 current_user,
                 ai_usage_service.PLACE_SUGGESTIONS,
-                place_suggestion_service.configured_model(),
+                model,
                 error.cost_usd,
             )
         return jsonify({'error': str(error), 'costUsd': error.cost_usd}), 502
