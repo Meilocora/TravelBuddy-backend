@@ -346,18 +346,36 @@ the form the Claude API needs (tool calls and search results included), so
 the next message continues where the last one stopped. Prompt caching makes
 the repeated part of the conversation cheap.
 
+**Turns run in the background with live progress**
+(`app/routes/trip_planner_routes.py`): sending a message answers at once
+with `202` and the plan, whose `turn` is `running`; a thread then lets the
+agent work. Claude's responses are streamed, and each tool call is saved as
+a step in `turn.steps` as soon as Claude has written it (`search` with the
+query, `read` with the website, `analyze`, `context`, `geocode` with the
+place, `save_draft`, and `draft_checked` with the number of `problems`),
+together with the cost so far. The app polls `GET /trip-planner/plans/<id>`
+every few seconds and shows the steps. When the turn is done, the answer is
+in `chat` and `turn` is `null`; a failed turn stays as `turn` with `status:
+"failed"`, the `error`, its cost and the user's message, so the app can offer
+the message again. A connection the app loses meanwhile (screen off, app in
+the background) does not stop the turn. A turn stops after 20 minutes; one
+still marked as running after 30 minutes was interrupted (server restart or
+deploy) and is shown as failed. On Render's free plan the service sleeps
+after 15 minutes without requests: the polling app keeps it awake, but a
+long turn whose app was closed for that long can be cut off.
+
 | Endpoint | Does |
 | -------- | ---- |
-| `POST /trip-planner/plans` | Starts a chat: `{"message": "...", "model": "claude-sonnet-5-5"}` → 201 `{"plan", "reply", "costUsd", "model"}`. The plan is saved only if the first turn succeeds |
-| `POST /trip-planner/plans/<id>/messages` | Continues the chat (same body and answer, 200); 409 after the import |
-| `GET /trip-planner/plans` | `{"plans": [{id, title, status, hasDraft, journeyId, costUsd, createdAt, updatedAt}]}`, newest first |
-| `GET /trip-planner/plans/<id>` | `{"plan": {..., "chat": [{role, text, createdAt}], "draft", "draftErrors"}}` |
-| `POST /trip-planner/plans/<id>/import` | Creates the journey from the draft in one transaction → 201 `{"journeyId"}`; 400 with `errors` if the draft is missing or not valid (anymore), 409 if already imported |
-| `DELETE /trip-planner/plans/<id>` | Deletes the chat; an imported journey stays |
+| `POST /trip-planner/plans` | Starts a chat: `{"message": "...", "model": "claude-sonnet-5-5"}` → 202 `{"plan"}`; the first turn runs in the background |
+| `POST /trip-planner/plans/<id>/messages` | Continues the chat (same body and answer); 409 while a turn is running or after the import |
+| `GET /trip-planner/plans` | `{"plans": [{id, title, status, turnStatus, hasDraft, journeyId, costUsd, createdAt, updatedAt}]}`, newest first; `turnStatus` is `running`, `failed` or `null` |
+| `GET /trip-planner/plans/<id>` | `{"plan": {..., "chat": [{role, text, createdAt}], "draft", "draftErrors", "turn": {status, message, model, startedAt, steps: [{kind, detail, at}], costUsd, error} or null}}` |
+| `POST /trip-planner/plans/<id>/import` | Creates the journey from the draft in one transaction → 201 `{"journeyId"}`; 400 with `errors` if the draft is missing or not valid (anymore), 409 if already imported or a turn is running |
+| `DELETE /trip-planner/plans/<id>` | Deletes the chat; an imported journey stays. A running turn finishes without saving, its cost is still recorded |
 
-A failed turn returns 502 with `costUsd` and leaves the plan as it was, so
-the message can be sent again; 503 means `ANTHROPIC_API_KEY` is not set.
-Messages are at most 2,000 characters. **Duration and cost:** a turn with
+A failed turn leaves the chat as it was and counts its cost; 503 means
+`ANTHROPIC_API_KEY` is not set (then no plan is created). Messages are at
+most 2,000 characters. **Duration and cost:** a turn with
 research takes one to a few minutes. Web searches cost $0.01 each on top of
 the tokens. A full planning turn with Claude Sonnet 5.5 costs very roughly
 20 cents to a dollar, depending on the length of the trip and the research;
@@ -944,7 +962,7 @@ Design principles:
 - [x] Agent with read and draft tools only (`get_user_context`, `geocode`, `save_draft`, which also validates); no tool that commits
 - [x] Web research with web search and web fetch, including sources in the draft
 - [x] Geocoding of places and accommodations in the backend
-- [ ] Chat UI with streaming and progress updates (frontend / Expo)
+- [x] Chat UI with progress updates (frontend / Expo): turns run in the background, the app polls their steps
 - [ ] Editing existing journeys via chat, with the draft shown as a diff against the journey
 
 #### Quality & cost

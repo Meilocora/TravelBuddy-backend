@@ -1,9 +1,17 @@
 """
 Endpoints of the trip planning agent (``/trip-planner``).
 
-A turn can take a few minutes, because the agent researches the web. The
-database transaction is closed while Claude works, so no connection is held.
+A turn can take several minutes, because the agent researches the web. So
+it runs in a background thread: sending a message answers right away with
+``202`` and the plan, whose ``turn`` is ``running``. The app then polls
+``GET /plans/<id>``, which shows the turn's steps as they happen, until the
+turn is gone (the answer is in the chat) or ``failed``. A connection the app
+loses meanwhile (screen off, app in the background) does not stop the turn.
+
+No database transaction stays open while Claude works.
 """
+
+import threading
 
 from flask import Blueprint, current_app, jsonify, request
 
@@ -26,34 +34,81 @@ def _read_turn_request():
     return message, model
 
 
-def _run_turn(current_user, messages, message, model):
-    """
-    Runs one agent turn; returns ``(result, None)`` or ``(None, error response)``.
+def _start_in_background(work, *args):
+    """Runs ``work(*args)`` in its own thread; the tests replace this to run it inline."""
+    thread = threading.Thread(target=work, args=args, name='trip-planner-turn', daemon=True)
+    thread.start()
+    return thread
 
-    A failed turn that reached Claude is still recorded as a cost.
-    """
+
+def _fail(user_id, plan_id, error, cost_usd):
+    """Records a failed turn on the plan, if it still exists."""
     try:
-        return trip_planner_service.run_turn(current_user, messages, message, model=model), None
-    except PlannerUnavailable as error:
-        return None, (jsonify({'error': str(error)}), 503)
-    except PlanningFailed as error:
-        current_app.logger.warning("Trip planner turn failed: %s", error, exc_info=True)
-        if error.cost_usd > 0:
-            save_ai_usage(current_user, ai_usage_service.TRIP_PLANNER, model, error.cost_usd)
-        return None, (jsonify({'error': str(error), 'costUsd': error.cost_usd}), 502)
-    except Exception:
-        current_app.logger.exception("Unexpected error in a trip planner turn")
+        plan = trip_planner_service.get_plan(user_id, plan_id)
+        trip_planner_service.fail_turn(plan, error, cost_usd)
+        db.session.commit()
+    except NotFoundError:
         db.session.rollback()
-        return None, (jsonify({'error': 'Internal server error'}), 500)
+    except Exception:
+        current_app.logger.exception("Could not record the failed trip planner turn")
+        db.session.rollback()
 
 
-def _turn_response(plan, result, status):
-    return jsonify({
-        'plan': trip_planner_service.plan_to_dict(plan),
-        'reply': result.reply,
-        'costUsd': result.cost_usd,
-        'model': result.model,
-    }), status
+def _work_on_turn(app, user_id, plan_id, messages, message, model):
+    """
+    The background part of a turn: lets the agent work, then saves its answer.
+
+    Runs in its own app context, so it has its own database session. A
+    failed turn that reached Claude is still recorded as a cost.
+    """
+    with app.app_context():
+        progress = trip_planner_service.TurnProgress(plan_id)
+        try:
+            result = trip_planner_service.run_turn(
+                user_id, messages, message, model=model, progress=progress,
+            )
+        except (PlannerUnavailable, PlanningFailed) as error:
+            current_app.logger.warning("Trip planner turn failed: %s", error, exc_info=True)
+            cost = getattr(error, 'cost_usd', 0.0)
+            if cost > 0:
+                save_ai_usage(user_id, ai_usage_service.TRIP_PLANNER, model, cost)
+            _fail(user_id, plan_id, str(error), cost)
+            return
+        except Exception:
+            current_app.logger.exception("Unexpected error in a trip planner turn")
+            db.session.rollback()
+            if progress.total > 0:
+                save_ai_usage(user_id, ai_usage_service.TRIP_PLANNER, model, progress.total)
+            _fail(user_id, plan_id, 'Internal server error', progress.total)
+            return
+
+        save_ai_usage(user_id, ai_usage_service.TRIP_PLANNER, result.model, result.cost_usd)
+        try:
+            plan = trip_planner_service.get_plan(user_id, plan_id)
+            trip_planner_service.add_turn(plan, message, result)
+            db.session.commit()
+        except NotFoundError:
+            # Deleted while the agent worked
+            db.session.rollback()
+        except Exception:
+            current_app.logger.exception("Could not save the trip plan turn")
+            db.session.rollback()
+            _fail(user_id, plan_id, 'Could not save the answer.', result.cost_usd)
+
+
+def _begin(current_user, plan, messages, message, model, status):
+    """Marks the turn as running, starts it and answers with the plan."""
+    trip_planner_service.begin_turn(plan, message, model)
+    db.session.commit()
+    plan_id = plan.id
+    # Built before the thread starts, so the answer always shows the turn as running
+    body = jsonify({'plan': trip_planner_service.plan_to_dict(plan)})
+    # No connection is held while the agent works
+    db.session.rollback()
+    _start_in_background(
+        _work_on_turn, current_app._get_current_object(), current_user, plan_id, messages, message, model,
+    )
+    return body, status
 
 
 @trip_planner_bp.route('/plans', methods=['POST'])
@@ -62,68 +117,55 @@ def create_plan(current_user):
     """
     Starts a chat with the planner. Body: ``{"message": "...", "model": ...}``.
 
-    The plan is saved only if the first turn succeeds.
+    Answers ``202`` with the new plan; its first turn runs in the background.
     """
     try:
         message, model = _read_turn_request()
+        trip_planner_service.ensure_available(model)
     except ValueError as error:
         return jsonify({'error': str(error)}), 400
+    except PlannerUnavailable as error:
+        return jsonify({'error': str(error)}), 503
 
-    result, error_response = _run_turn(current_user, [], message, model)
-    if error_response:
-        return error_response
-
-    save_ai_usage(current_user, ai_usage_service.TRIP_PLANNER, result.model, result.cost_usd)
     try:
-        plan = trip_planner_service.create_plan(current_user, message, result)
-        db.session.commit()
+        plan = trip_planner_service.create_plan(current_user, message)
+        return _begin(current_user, plan, [], message, model, 202)
     except Exception:
-        current_app.logger.exception("Could not save the trip plan")
+        current_app.logger.exception("Could not start the trip plan")
         db.session.rollback()
-        return jsonify({'error': 'Internal server error', 'costUsd': result.cost_usd}), 500
-    return _turn_response(plan, result, 201)
+        return jsonify({'error': 'Internal server error'}), 500
 
 
 @trip_planner_bp.route('/plans/<int:planId>/messages', methods=['POST'])
 @token_required
 def send_message(current_user, planId):
-    """Continues the chat. Body: ``{"message": "...", "model": ...}``."""
+    """
+    Continues the chat. Body: ``{"message": "...", "model": ...}``.
+
+    Answers ``202`` with the plan; the turn runs in the background. ``409``
+    while another turn is running or after the import.
+    """
     try:
         message, model = _read_turn_request()
+        trip_planner_service.ensure_available(model)
     except ValueError as error:
         return jsonify({'error': str(error)}), 400
+    except PlannerUnavailable as error:
+        return jsonify({'error': str(error)}), 503
 
     try:
         plan = trip_planner_service.get_plan(current_user, planId)
         if plan.status == trip_planner_service.IMPORTED:
             return jsonify({'error': 'This plan was already imported; start a new one.'}), 409
-        messages = list(plan.messages)
-        # No connection is held while the agent works
-        db.session.rollback()
+        if trip_planner_service.is_working(plan):
+            return jsonify({'error': 'The planner is still working on your last message.'}), 409
+        return _begin(current_user, plan, list(plan.messages), message, model, 202)
     except NotFoundError as error:
         return jsonify({'error': str(error)}), 404
     except Exception:
         current_app.logger.exception("Unexpected error in send_message")
         db.session.rollback()
         return jsonify({'error': 'Internal server error'}), 500
-
-    result, error_response = _run_turn(current_user, messages, message, model)
-    if error_response:
-        return error_response
-
-    save_ai_usage(current_user, ai_usage_service.TRIP_PLANNER, result.model, result.cost_usd)
-    try:
-        plan = trip_planner_service.get_plan(current_user, planId)
-        trip_planner_service.add_turn(plan, message, result)
-        db.session.commit()
-    except NotFoundError as error:
-        # Deleted while the agent worked
-        return jsonify({'error': str(error)}), 404
-    except Exception:
-        current_app.logger.exception("Could not save the trip plan turn")
-        db.session.rollback()
-        return jsonify({'error': 'Internal server error', 'costUsd': result.cost_usd}), 500
-    return _turn_response(plan, result, 200)
 
 
 @trip_planner_bp.route('/plans', methods=['GET'])
@@ -142,7 +184,7 @@ def list_plans(current_user):
 @trip_planner_bp.route('/plans/<int:planId>', methods=['GET'])
 @token_required
 def get_plan(current_user, planId):
-    """One plan with its chat and draft."""
+    """One plan with its chat, draft and the turn in progress; the app polls it during a turn."""
     try:
         plan = trip_planner_service.get_plan(current_user, planId)
         return jsonify({'plan': trip_planner_service.plan_to_dict(plan)}), 200
@@ -162,6 +204,8 @@ def import_plan(current_user, planId):
         plan = trip_planner_service.get_plan(current_user, planId)
         if plan.status == trip_planner_service.IMPORTED:
             return jsonify({'error': 'This plan was already imported.'}), 409
+        if trip_planner_service.is_working(plan):
+            return jsonify({'error': 'Wait until the planner has finished.'}), 409
         journey = trip_planner_service.import_plan(current_user, plan)
         db.session.commit()
         return jsonify({'journeyId': journey.id}), 201
@@ -179,7 +223,7 @@ def import_plan(current_user, planId):
 @trip_planner_bp.route('/plans/<int:planId>', methods=['DELETE'])
 @token_required
 def delete_plan(current_user, planId):
-    """Deletes the chat; an imported journey stays."""
+    """Deletes the chat; an imported journey stays. A running turn finishes without saving."""
     try:
         plan = trip_planner_service.get_plan(current_user, planId)
         db.session.delete(plan)
