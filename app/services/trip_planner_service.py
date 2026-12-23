@@ -15,11 +15,19 @@ most change the draft, which the user sees before importing it.
 A chat is a ``TripPlan`` row. It keeps the full conversation in the form
 the Claude API needs it again (tool calls, search results), so each turn
 continues where the last one stopped, and a short chat for the app.
+
+A turn runs in the background (see ``trip_planner_routes``). The responses
+are streamed, and every search, page, geocode and saved draft is written to
+``TripPlan.turn`` as a step as soon as Claude starts it, so the app can show
+what the agent is doing while it works.
 """
 
 import json
+import logging
+import time
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
+from urllib.parse import urlparse
 
 import anthropic
 
@@ -39,6 +47,8 @@ from app.services.trip_draft import TripDraft
 from app.services.trip_import_service import DraftRejected
 from db import db
 
+logger = logging.getLogger(__name__)
+
 DEFAULT_MODEL = SONNET
 # Overrides the model of requests that name none
 MODEL_ENV_VAR = "TRIP_PLANNER_MODEL"
@@ -51,13 +61,36 @@ MAX_ROUNDS = 30
 # Nominatim allows one search per second, so this also bounds the wait
 MAX_GEOCODES = 40
 MAX_TOKENS = 32000
+# Longest wait for the next part of a streamed response
 REQUEST_TIMEOUT_SECONDS = 300
+# A turn that is still working after this fails instead of starting a new round
+TURN_DEADLINE_SECONDS = 20 * 60
+# A turn marked as running for longer was interrupted (server restart, deploy)
+STALE_AFTER = timedelta(minutes=30)
+# Steps kept per turn; a long turn keeps its latest ones
+MAX_STEPS = 100
+STEP_DETAIL_LENGTH = 120
 MESSAGE_MAX_LENGTH = 2000
 TITLE_MAX_LENGTH = 100
 GEOCODE_RESULTS = 5
 
 PLANNING = "planning"
 IMPORTED = "imported"
+
+TURN_RUNNING = "running"
+TURN_FAILED = "failed"
+INTERRUPTED_MESSAGE = "The server restarted while the planner was working. Send your message again."
+
+# Kinds of progress steps; the app shows each with its own icon and text
+STEP_CONTEXT = "context"
+STEP_SEARCH = "search"
+STEP_READ = "read"
+STEP_ANALYZE = "analyze"
+STEP_GEOCODE = "geocode"
+STEP_SAVE_DRAFT = "save_draft"
+STEP_DRAFT_CHECKED = "draft_checked"
+# Server tools that work on search results inside the container
+ANALYZE_TOOLS = {"code_execution", "bash_code_execution", "text_editor_code_execution"}
 
 GET_CONTEXT_TOOL_NAME = "get_user_context"
 GEOCODE_TOOL_NAME = "geocode"
@@ -195,6 +228,14 @@ def configured_model() -> str:
     return model_from_env(MODEL_ENV_VAR, DEFAULT_MODEL)
 
 
+def ensure_available(model: str) -> None:
+    """Raises ``PlannerUnavailable`` without an API key or for a model without known prices."""
+    if model not in PRICES:
+        raise PlannerUnavailable(f"Unknown model for the trip planner: {model}")
+    if not is_configured():
+        raise PlannerUnavailable("The trip planner is not configured on this server.")
+
+
 def _now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
@@ -252,6 +293,8 @@ class _PlannerTools:
         self.geocodes = 0
         self.draft: dict | None = None
         self.draft_errors: list | None = None
+        # Errors of the latest save_draft call, also of a malformed draft
+        self.last_save_errors: list = []
 
     def run(self, block) -> dict:
         """The ``tool_result`` for one ``tool_use`` block."""
@@ -301,6 +344,7 @@ class _PlannerTools:
             draft = trip_import_service.parse_draft(payload)
         except DraftRejected as error:
             # A malformed draft does not replace the last good one
+            self.last_save_errors = error.errors
             return {"saved": False, "valid": False, "errors": error.errors}
 
         data = draft.model_dump(mode="json")
@@ -315,6 +359,7 @@ class _PlannerTools:
 
         self.draft = data
         self.draft_errors = errors
+        self.last_save_errors = errors
         return {"saved": True, "valid": not errors, "errors": errors}
 
 
@@ -331,7 +376,70 @@ class _CostTracker:
         self.total += response_cost(response, self.model)
 
 
-def _run_loop(client, model: str, messages: list, tools: _PlannerTools, costs: _CostTracker) -> str:
+def _clip(value) -> str | None:
+    text = " ".join(str(value or "").split())
+    if not text:
+        return None
+    return text if len(text) <= STEP_DETAIL_LENGTH else text[: STEP_DETAIL_LENGTH - 1].rstrip() + "…"
+
+
+def _host(url) -> str | None:
+    host = urlparse(str(url or "")).netloc
+    return _clip(host.removeprefix("www.") if host else url)
+
+
+def step_for_block(block) -> dict | None:
+    """The progress step a finished content block stands for, if any."""
+    block_type = getattr(block, "type", None)
+    name = getattr(block, "name", None)
+    tool_input = getattr(block, "input", None) or {}
+    if not isinstance(tool_input, dict):
+        tool_input = {}
+    if block_type == "server_tool_use":
+        if name == "web_search":
+            return {"kind": STEP_SEARCH, "detail": _clip(tool_input.get("query"))}
+        if name == "web_fetch":
+            return {"kind": STEP_READ, "detail": _host(tool_input.get("url"))}
+        if name in ANALYZE_TOOLS:
+            return {"kind": STEP_ANALYZE, "detail": None}
+        return None
+    if block_type == "tool_use":
+        if name == GET_CONTEXT_TOOL_NAME:
+            return {"kind": STEP_CONTEXT, "detail": None}
+        if name == GEOCODE_TOOL_NAME:
+            return {"kind": STEP_GEOCODE, "detail": _clip(tool_input.get("query"))}
+        if name == SAVE_DRAFT_TOOL_NAME:
+            return {"kind": STEP_SAVE_DRAFT, "detail": _clip(tool_input.get("name"))}
+    return None
+
+
+class NoProgress:
+    """Progress reporting that does nothing; ``TurnProgress`` saves it."""
+
+    def step(self, step: dict) -> None:
+        pass
+
+    def cost(self, total: float) -> None:
+        pass
+
+
+def _stream_response(client, progress, **params):
+    """
+    One streamed response. Reports a step as soon as a tool call is complete,
+    long before the whole response (with search results) is finished.
+    """
+    with client.beta.messages.stream(**params) as stream:
+        for event in stream:
+            if event.type == "content_block_stop":
+                step = step_for_block(event.content_block)
+                if step:
+                    progress.step(step)
+        return stream.get_final_message()
+
+
+def _run_loop(
+    client, model: str, messages: list, tools: _PlannerTools, costs: _CostTracker, progress,
+) -> str:
     """
     Lets Claude work until it answers the traveller; returns its answer.
 
@@ -342,10 +450,15 @@ def _run_loop(client, model: str, messages: list, tools: _PlannerTools, costs: _
     container = None
     extra = fallback_options(model)
     effort = EFFORT.get(model, DEFAULT_EFFORT)
+    deadline = time.monotonic() + TURN_DEADLINE_SECONDS
 
     for _ in range(MAX_ROUNDS):
+        if time.monotonic() > deadline:
+            break
         options = {"container": container} if container else {}
-        response = client.beta.messages.create(
+        response = _stream_response(
+            client,
+            progress,
             model=model,
             max_tokens=MAX_TOKENS,
             system=SYSTEM_PROMPT,
@@ -358,6 +471,7 @@ def _run_loop(client, model: str, messages: list, tools: _PlannerTools, costs: _
             **options,
         )
         costs.add(response)
+        progress.cost(costs.total)
         # The web tools filter results in a container; keep using the same one
         if getattr(response, "container", None):
             container = response.container.id
@@ -373,7 +487,16 @@ def _run_loop(client, model: str, messages: list, tools: _PlannerTools, costs: _
             continue
         tool_uses = [block for block in response.content if block.type == "tool_use"]
         if response.stop_reason == "tool_use" and tool_uses:
-            messages.append({"role": "user", "content": [tools.run(block) for block in tool_uses]})
+            results = []
+            for block in tool_uses:
+                results.append(tools.run(block))
+                if block.name == SAVE_DRAFT_TOOL_NAME:
+                    progress.step({
+                        "kind": STEP_DRAFT_CHECKED,
+                        "detail": None,
+                        "problems": len(tools.last_save_errors),
+                    })
+            messages.append({"role": "user", "content": results})
             continue
 
         return "\n\n".join(block.text for block in response.content if block.type == "text").strip()
@@ -389,6 +512,7 @@ def run_turn(
     client: anthropic.Anthropic | None = None,
     search=osm_search.search,
     today: date | None = None,
+    progress=None,
 ) -> TurnResult:
     """
     Sends the traveller's message and lets the agent work until it answers.
@@ -397,20 +521,20 @@ def run_turn(
     not changed, the result carries the continued one. Raises
     ``PlannerUnavailable`` without an API key or for a model without known
     prices, and ``PlanningFailed`` if Claude cannot finish the turn.
+    ``progress`` receives the steps and the cost so far (see ``TurnProgress``).
     """
     model = model or configured_model()
-    if model not in PRICES:
-        raise PlannerUnavailable(f"Unknown model for the trip planner: {model}")
     if client is None:
-        if not is_configured():
-            raise PlannerUnavailable("The trip planner is not configured on this server.")
+        ensure_available(model)
         client = create_client(REQUEST_TIMEOUT_SECONDS)
+    elif model not in PRICES:
+        raise PlannerUnavailable(f"Unknown model for the trip planner: {model}")
 
     conversation = list(messages) + [{"role": "user", "content": user_message}]
     tools = _PlannerTools(user_id, today or date.today(), search)
     costs = _CostTracker(model)
     try:
-        reply = _run_loop(client, model, conversation, tools, costs)
+        reply = _run_loop(client, model, conversation, tools, costs, progress or NoProgress())
     except anthropic.APIConnectionError as error:
         raise PlanningFailed("Could not reach the AI service.", costs.total) from error
     except anthropic.APIStatusError as error:
@@ -474,18 +598,18 @@ def _chat_entries(user_message: str, result: TurnResult, now: datetime) -> list[
     ]
 
 
-def create_plan(user_id: int, user_message: str, result: TurnResult) -> TripPlan:
-    """Saves a new trip plan with its first turn."""
+def create_plan(user_id: int, user_message: str) -> TripPlan:
+    """A new, empty trip plan; its first turn starts with ``begin_turn``."""
     now = _now()
     plan = TripPlan(
         user_id=user_id,
-        title=_title(result.draft, user_message),
+        title=_title(None, user_message),
         status=PLANNING,
-        messages=result.messages,
-        chat=_chat_entries(user_message, result, now),
-        draft=result.draft,
-        draft_errors=result.draft_errors,
-        cost_usd=result.cost_usd,
+        messages=[],
+        chat=[],
+        draft=None,
+        draft_errors=None,
+        cost_usd=0.0,
         created_at=now,
         updated_at=now,
     )
@@ -494,8 +618,48 @@ def create_plan(user_id: int, user_message: str, result: TurnResult) -> TripPlan
     return plan
 
 
+def _parse_iso(value: str) -> datetime:
+    return datetime.fromisoformat(value.removesuffix("Z"))
+
+
+def turn_view(turn: dict | None, now: datetime | None = None) -> dict | None:
+    """
+    The turn as the app sees it. A turn that has been running for too long
+    was interrupted (its thread died with the server) and counts as failed.
+    """
+    if not turn:
+        return None
+    if turn.get("status") == TURN_RUNNING:
+        started = _parse_iso(turn["startedAt"])
+        if (now or _now()) - started > STALE_AFTER:
+            return {**turn, "status": TURN_FAILED, "error": INTERRUPTED_MESSAGE}
+    return turn
+
+
+def is_working(plan: TripPlan) -> bool:
+    """True while the agent works on a turn of this plan."""
+    view = turn_view(plan.turn)
+    return bool(view and view["status"] == TURN_RUNNING)
+
+
+def begin_turn(plan: TripPlan, user_message: str, model: str) -> None:
+    """Marks the plan as working on the traveller's message."""
+    now = _now()
+    plan.turn = {
+        "status": TURN_RUNNING,
+        "message": user_message,
+        "model": model,
+        "startedAt": _iso(now),
+        "steps": [],
+        "costUsd": 0.0,
+        "error": None,
+    }
+    plan.updated_at = now
+    db.session.flush()
+
+
 def add_turn(plan: TripPlan, user_message: str, result: TurnResult) -> TripPlan:
-    """Adds a turn to the plan; a draft saved in the turn replaces the old one."""
+    """Adds a finished turn to the plan; a draft saved in the turn replaces the old one."""
     now = _now()
     # JSON columns are written as a whole: assign new lists, do not mutate
     plan.messages = result.messages
@@ -505,9 +669,53 @@ def add_turn(plan: TripPlan, user_message: str, result: TurnResult) -> TripPlan:
         plan.draft_errors = result.draft_errors
         plan.title = _title(result.draft, user_message)
     plan.cost_usd = (plan.cost_usd or 0.0) + result.cost_usd
+    plan.turn = None
     plan.updated_at = now
     db.session.flush()
     return plan
+
+
+def fail_turn(plan: TripPlan, error: str, cost_usd: float) -> None:
+    """Keeps the failed turn, so the app can show the error and offer the message again."""
+    plan.turn = {**(plan.turn or {}), "status": TURN_FAILED, "error": error, "costUsd": cost_usd}
+    plan.cost_usd = (plan.cost_usd or 0.0) + cost_usd
+    plan.updated_at = _now()
+    db.session.flush()
+
+
+class TurnProgress:
+    """
+    Saves the steps and the cost of a running turn in ``TripPlan.turn``.
+
+    Each step is committed right away, so the app sees it at its next poll.
+    Progress is best effort: a database error is logged and the turn goes on.
+    """
+
+    def __init__(self, plan_id: int):
+        self._plan_id = plan_id
+        self.steps: list[dict] = []
+        self.total = 0.0
+
+    def step(self, step: dict) -> None:
+        self.steps.append({**step, "at": _iso(_now())})
+        self.steps = self.steps[-MAX_STEPS:]
+        self._save()
+
+    def cost(self, total: float) -> None:
+        self.total = total
+        self._save()
+
+    def _save(self) -> None:
+        try:
+            plan = db.session.get(TripPlan, self._plan_id)
+            if plan is None or not plan.turn or plan.turn.get("status") != TURN_RUNNING:
+                db.session.rollback()
+                return
+            plan.turn = {**plan.turn, "steps": list(self.steps), "costUsd": self.total}
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            logger.warning("Could not save the trip planner progress", exc_info=True)
 
 
 def import_plan(user_id: int, plan: TripPlan) -> Journey:
@@ -529,10 +737,13 @@ def import_plan(user_id: int, plan: TripPlan) -> Journey:
 
 
 def plan_summary(plan: TripPlan) -> dict:
+    turn = turn_view(plan.turn)
     return {
         "id": plan.id,
         "title": plan.title,
         "status": plan.status,
+        # 'running' while the agent works, 'failed' after a failed turn, else None
+        "turnStatus": turn["status"] if turn else None,
         "hasDraft": plan.draft is not None,
         "journeyId": plan.journey_id,
         "costUsd": plan.cost_usd,
@@ -547,4 +758,5 @@ def plan_to_dict(plan: TripPlan) -> dict:
         "chat": plan.chat,
         "draft": plan.draft,
         "draftErrors": plan.draft_errors or [],
+        "turn": turn_view(plan.turn),
     }

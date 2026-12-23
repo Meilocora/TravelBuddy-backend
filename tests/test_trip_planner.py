@@ -2,20 +2,24 @@
 Tests for the trip planning agent (``app.services.trip_planner_service``)
 and its endpoints (``/trip-planner``).
 
-Claude is replaced by a fake client that returns prepared responses, and
+Claude is replaced by a fake client that streams prepared responses, and
 OpenStreetMap by a fake search, so no test costs money or needs a network.
 The real validators and the real dry-run import check the drafts.
+
+The endpoints run a turn in a background thread; the tests run it inline
+instead (``inline_turns``), so the answer is saved before the request returns.
 """
 
 import copy
 import json
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 from test_trip_import import DRAFT
 
 from app.models import AiUsage, Journey, Stage, TripPlan, User
+from app.routes import trip_planner_routes
 from app.services import trip_planner_service as service
 from app.services.osm_search import OsmPlace
 from app.services.trip_planner_service import (
@@ -59,6 +63,10 @@ def _tool(block_id, name, tool_input):
     return Block(type="tool_use", id=block_id, name=name, input=tool_input)
 
 
+def _server_tool(block_id, name, tool_input):
+    return Block(type="server_tool_use", id=block_id, name=name, input=tool_input)
+
+
 def _usage(web_searches=0):
     return SimpleNamespace(
         input_tokens=10_000,
@@ -79,18 +87,50 @@ def _response(*blocks, stop_reason="tool_use", model="claude-sonnet-5-5", contai
     )
 
 
+class FakeStream:
+    """Stands in for the SDK's message stream: one stop event per content block."""
+
+    def __init__(self, response):
+        self._response = response
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def __iter__(self):
+        for block in self._response.content:
+            yield SimpleNamespace(type="content_block_stop", content_block=block)
+
+    def get_final_message(self):
+        return self._response
+
+
 class FakeClient:
-    """Stands in for ``anthropic.Anthropic``: returns the given responses in order."""
+    """Stands in for ``anthropic.Anthropic``: streams the given responses in order."""
 
     def __init__(self, *responses):
         self._responses = list(responses)
         self.calls = []
-        self.beta = SimpleNamespace(messages=SimpleNamespace(create=self._create))
+        self.beta = SimpleNamespace(messages=SimpleNamespace(stream=self._stream))
 
-    def _create(self, **kwargs):
+    def _stream(self, **kwargs):
         # Copy the message list: the service appends to it after the call
         self.calls.append({**kwargs, "messages": list(kwargs["messages"])})
-        return self._responses.pop(0)
+        return FakeStream(self._responses.pop(0))
+
+
+class RecordedProgress:
+    def __init__(self):
+        self.steps = []
+        self.costs = []
+
+    def step(self, step):
+        self.steps.append(step)
+
+    def cost(self, total):
+        self.costs.append(total)
 
 
 def _search(query, country_code):
@@ -294,6 +334,63 @@ def test_unknown_model_is_unavailable(user_id):
         service.run_turn(user_id, [], "Plan", model="claude-unknown", client=FakeClient())
 
 
+def test_without_api_key_the_planner_is_unavailable(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    with pytest.raises(PlannerUnavailable, match="not configured"):
+        service.ensure_available("claude-sonnet-5-5")
+
+
+def test_every_tool_call_is_reported_as_a_step(user_id):
+    draft = copy.deepcopy(DRAFT)
+    draft["stages"][1]["budget"] = 1500
+    client = FakeClient(
+        _response(
+            _server_tool("w1", "web_search", {"query": "train  Lisbon Porto\nprice"}),
+            _server_tool("w2", "web_fetch", {"url": "https://www.cp.pt/en/timetables"}),
+            _server_tool("x1", "code_execution", {"code": "print(1)"}),
+            _text("Searching"),
+            stop_reason="pause_turn",
+        ),
+        _response(
+            _tool("c1", "get_user_context", {}),
+            _tool("g1", "geocode", {"query": "Lisbon Airport, Lisbon", "country": "Portugal"}),
+        ),
+        _response(_tool("s1", "save_draft", draft)),
+        _response(_text("Here is your plan."), stop_reason="end_turn"),
+    )
+    progress = RecordedProgress()
+
+    service.run_turn(user_id, [], "Plan", client=client, search=_search, today=TODAY, progress=progress)
+
+    assert progress.steps == [
+        {"kind": "search", "detail": "train Lisbon Porto price"},
+        {"kind": "read", "detail": "cp.pt"},
+        {"kind": "analyze", "detail": None},
+        {"kind": "context", "detail": None},
+        {"kind": "geocode", "detail": "Lisbon Airport, Lisbon"},
+        {"kind": "save_draft", "detail": "Portugal Coast"},
+        # Reported after the check: the budget is one problem
+        {"kind": "draft_checked", "detail": None, "problems": 1},
+    ]
+    # The cost so far after every response
+    assert progress.costs == pytest.approx([SONNET_COST * n for n in (1, 2, 3, 4)])
+
+
+def test_long_step_details_are_shortened():
+    step = service.step_for_block(_server_tool("w1", "web_search", {"query": "x" * 300}))
+
+    assert len(step["detail"]) == service.STEP_DETAIL_LENGTH
+    assert step["detail"].endswith("…")
+
+
+def test_a_turn_past_its_deadline_fails(user_id, monkeypatch):
+    monkeypatch.setattr(service, "TURN_DEADLINE_SECONDS", -1)
+
+    with pytest.raises(PlanningFailed, match="did not finish"):
+        service.run_turn(user_id, [], "Plan", client=FakeClient(), search=_search, today=TODAY)
+
+
 # ---------------------------------------------------------------------------
 # Endpoints (the agent turn is replaced)
 # ---------------------------------------------------------------------------
@@ -311,9 +408,10 @@ def fake_turn(monkeypatch):
 
     fake = Fake()
 
-    def run_turn(user_id, messages, user_message, model=None):
+    def run_turn(user_id, messages, user_message, model=None, progress=None):
         calls.append({"messages": messages, "message": user_message, "model": model})
         fake.append(calls[-1])
+        progress.step({"kind": "search", "detail": "Portugal"})
         if fake.error:
             raise fake.error
         return TurnResult(
@@ -327,20 +425,48 @@ def fake_turn(monkeypatch):
         )
 
     monkeypatch.setattr(service, "run_turn", run_turn)
+    monkeypatch.setattr(service, "ensure_available", lambda model: None)
     return fake
+
+
+@pytest.fixture(autouse=True)
+def inline_turns(monkeypatch):
+    """Runs the background part of a turn inside the request instead of a thread."""
+    turns = SimpleNamespace(started=[], paused=False)
+
+    def start(work, *args):
+        turns.started.append((work, args))
+        # Paused: the turn stays running, as while the thread still works
+        if not turns.paused:
+            work(*args)
+
+    monkeypatch.setattr(trip_planner_routes, "_start_in_background", start)
+    return turns
+
+
+def _plan(client, headers, plan_id):
+    return client.get(f"{URL}/{plan_id}", headers=headers).get_json()["plan"]
 
 
 def _start(client, headers, message="Plan Portugal", **extra):
     return client.post(URL, json={"message": message, **extra}, headers=headers)
 
 
-def test_starting_a_plan_saves_the_chat_draft_and_cost(client, auth_header, user_id, fake_turn):
-    response = _start(client, auth_header(user_id))
+def test_starting_a_plan_answers_at_once_and_saves_the_turn_later(client, auth_header, user_id, fake_turn):
+    headers = auth_header(user_id)
+    response = _start(client, headers)
 
-    assert response.status_code == 201
-    data = response.get_json()
-    assert data["reply"] == "Answer to Plan Portugal"
-    plan = data["plan"]
+    assert response.status_code == 202
+    started = response.get_json()["plan"]
+    assert started["chat"] == []
+    assert started["turnStatus"] == "running"
+    assert started["turn"]["message"] == "Plan Portugal"
+    assert started["turn"]["model"] == "claude-sonnet-5-5"
+    assert started["turn"]["steps"] == []
+
+    plan = _plan(client, headers, started["id"])
+    assert plan["turn"] is None
+    assert plan["turnStatus"] is None
     assert plan["title"] == "Portugal Coast"
     assert [entry["role"] for entry in plan["chat"]] == ["user", "assistant"]
     assert plan["draft"]["name"] == "Portugal Coast"
@@ -357,10 +483,10 @@ def test_a_message_continues_the_saved_conversation(client, auth_header, user_id
         f"{URL}/{plan_id}/messages", json={"message": "Cheaper hotels", "model": "claude-opus-5-5"}, headers=headers,
     )
 
-    assert response.status_code == 200
+    assert response.status_code == 202
     assert len(fake_turn[1]["messages"]) == 2  # the first turn, from the database
     assert fake_turn[1]["model"] == "claude-opus-5-5"
-    plan = response.get_json()["plan"]
+    plan = _plan(client, headers, plan_id)
     assert len(plan["chat"]) == 4
     assert plan["costUsd"] == 0.5
 
@@ -372,11 +498,104 @@ def test_a_failed_turn_keeps_the_plan_and_records_the_cost(client, auth_header, 
 
     response = client.post(f"{URL}/{plan_id}/messages", json={"message": "More"}, headers=headers)
 
-    assert response.status_code == 502
-    assert response.get_json()["costUsd"] == 0.1
-    plan = db.session.get(TripPlan, plan_id)
-    assert len(plan.chat) == 2
+    assert response.status_code == 202
+    plan = _plan(client, headers, plan_id)
+    assert plan["turnStatus"] == "failed"
+    # The message stays, so the app can offer it again
+    assert plan["turn"]["message"] == "More"
+    assert plan["turn"]["error"] == "The AI declined this request."
+    assert plan["turn"]["costUsd"] == 0.1
+    assert len(plan["chat"]) == 2
+    assert plan["costUsd"] == pytest.approx(0.35)
     assert _count(AiUsage) == 2
+
+    # Sending again starts a new turn and clears the failed one
+    fake_turn.error = None
+    client.post(f"{URL}/{plan_id}/messages", json={"message": "More"}, headers=headers)
+    plan = _plan(client, headers, plan_id)
+    assert plan["turn"] is None
+    assert len(plan["chat"]) == 4
+
+
+def test_a_failed_first_turn_keeps_the_new_plan(client, auth_header, user_id, fake_turn):
+    fake_turn.error = PlanningFailed("Could not reach the AI service.", 0.0)
+    headers = auth_header(user_id)
+
+    plan_id = _start(client, headers).get_json()["plan"]["id"]
+
+    plan = _plan(client, headers, plan_id)
+    assert plan["chat"] == []
+    assert plan["title"] == "Plan Portugal"
+    assert plan["turnStatus"] == "failed"
+    assert _count(AiUsage) == 0  # nothing was spent
+
+
+def test_the_steps_of_a_running_turn_can_be_polled(client, auth_header, user_id, fake_turn, inline_turns):
+    inline_turns.paused = True
+    headers = auth_header(user_id)
+    plan_id = _start(client, headers).get_json()["plan"]["id"]
+
+    progress = service.TurnProgress(plan_id)
+    progress.step({"kind": "search", "detail": "Porto hotels"})
+    progress.cost(0.07)
+
+    turn = _plan(client, headers, plan_id)["turn"]
+    assert turn["status"] == "running"
+    assert [(step["kind"], step["detail"]) for step in turn["steps"]] == [("search", "Porto hotels")]
+    assert turn["steps"][0]["at"].endswith("Z")
+    assert turn["costUsd"] == 0.07
+
+
+def test_a_running_turn_blocks_another_message_and_the_import(client, auth_header, user_id, fake_turn, inline_turns):
+    inline_turns.paused = True
+    headers = auth_header(user_id)
+    plan_id = _start(client, headers).get_json()["plan"]["id"]
+
+    assert client.post(f"{URL}/{plan_id}/messages", json={"message": "x"}, headers=headers).status_code == 409
+    assert client.post(f"{URL}/{plan_id}/import", headers=headers).status_code == 409
+    assert len(inline_turns.started) == 1
+
+
+def test_an_interrupted_turn_counts_as_failed(client, auth_header, user_id, fake_turn, inline_turns):
+    inline_turns.paused = True
+    headers = auth_header(user_id)
+    plan_id = _start(client, headers).get_json()["plan"]["id"]
+    plan = db.session.get(TripPlan, plan_id)
+    started = datetime.now(UTC).replace(tzinfo=None) - service.STALE_AFTER - timedelta(minutes=1)
+    plan.turn = {**plan.turn, "startedAt": started.isoformat(timespec="seconds") + "Z"}
+    db.session.commit()
+
+    turn = _plan(client, headers, plan_id)["turn"]
+    assert turn["status"] == "failed"
+    assert turn["error"] == service.INTERRUPTED_MESSAGE
+
+    # A new message may start
+    inline_turns.paused = False
+    response = client.post(f"{URL}/{plan_id}/messages", json={"message": "Again"}, headers=headers)
+    assert response.status_code == 202
+
+
+def test_a_plan_deleted_during_its_turn_stays_deleted(client, auth_header, user_id, fake_turn, inline_turns):
+    inline_turns.paused = True
+    headers = auth_header(user_id)
+    plan_id = _start(client, headers).get_json()["plan"]["id"]
+    assert client.delete(f"{URL}/{plan_id}", headers=headers).status_code == 204
+
+    work, args = inline_turns.started[0]
+    work(*args)
+
+    assert _count(TripPlan) == 0
+    # The answer was paid for, so its cost is recorded
+    assert _count(AiUsage) == 1
+
+
+def test_without_api_key_no_plan_is_started(client, auth_header, user_id, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    response = _start(client, auth_header(user_id))
+
+    assert response.status_code == 503
+    assert _count(TripPlan) == 0
 
 
 def test_importing_creates_the_journey_once(client, auth_header, user_id, fake_turn):

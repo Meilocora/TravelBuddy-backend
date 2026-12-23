@@ -398,6 +398,9 @@ class TripPlan(BaseModel):
     # The latest trip draft (see app.services.trip_draft) and its errors
     draft: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     draft_errors: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # The turn the agent is working on, or the last one that failed:
+    # {status, message, model, startedAt, steps, costUsd, error}; None when idle
+    turn: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Sum of all turns, in USD
     cost_usd: Mapped[float] = mapped_column(Float, nullable=False)
     # UTC, without time zone like the other timestamps
