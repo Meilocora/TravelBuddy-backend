@@ -1,6 +1,6 @@
 alembic==1.20.1
 annotated-types==0.8.0
-anthropic==2.23.0
+anthropic==2.25.0
 anyio==4.16.0
 babel==2.19.0
 bcrypt==5.1.0
@@ -21,8 +21,8 @@ greenlet==3.5.6
 gunicorn==23.0.0
 h11==0.16.0
 h3==4.5.1
-httpcore2==2.18.1
-httpx2==2.18.1
+httpcore2==2.18.2
+httpx2==2.18.2
 idna==3.22
 itsdangerous==2.2.0
 Jinja2==3.1.6
