@@ -129,7 +129,7 @@ def create_plan(current_user):
     "journeyId": ...}``; with ``journeyId`` the planner edits that journey.
 
     Answers ``202`` with the new plan; its first turn runs in the background.
-    ``409`` for a journey that has already started.
+    ``409`` for a journey that is over.
     """
     try:
         message, model = _read_turn_request()
@@ -149,8 +149,8 @@ def create_plan(current_user):
             journey = get_user_journey(current_user, journey_id)
             if journey is None:
                 return jsonify({'error': 'Journey not found'}), 404
-            if trip_planner_service.has_started(journey):
-                return jsonify({'error': 'Only journeys that have not started yet can be edited with the planner.'}), 409
+            if trip_planner_service.has_ended(journey):
+                return jsonify({'error': 'This journey is over; it can no longer be changed with the planner.'}), 409
             plan = trip_planner_service.create_edit_plan(current_user, journey, message)
         return _begin(current_user, plan, [], message, model, 202)
     except Exception:
@@ -255,7 +255,7 @@ def apply_plan(current_user, planId):
     Writes the changes of an edit plan into its journey, in one transaction.
 
     ``409`` if the plan is not an edit, is already applied, the planner is
-    working, the journey has started, was deleted or was changed in the app
+    working, the journey is over, was deleted or was changed in the app
     since the planner read it (then a new message lets the planner read it
     again); ``400`` with ``errors`` if the changes cannot be applied.
     """
@@ -270,8 +270,8 @@ def apply_plan(current_user, planId):
         journey = get_user_journey(current_user, plan.journey_id) if plan.journey_id else None
         if journey is None:
             return jsonify({'error': 'The journey of this plan no longer exists.'}), 409
-        if trip_planner_service.has_started(journey):
-            return jsonify({'error': 'The journey has started; change it in the app.'}), 409
+        if trip_planner_service.has_ended(journey):
+            return jsonify({'error': 'The journey is over; change it in the app.'}), 409
         journey = trip_planner_service.apply_plan(current_user, plan)
         db.session.commit()
         return jsonify({'journeyId': journey.id}), 200

@@ -8,12 +8,13 @@ the same rules as a new one.
 """
 
 import copy
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 import pytest
 from test_trip_import import DRAFT
 
 from app.models import (
+    Activity,
     Journey,
     Medium,
     PlaceToVisit,
@@ -291,6 +292,130 @@ def test_a_draft_of_a_deleted_journey_cannot_be_checked(user_id, journey):
 
     with pytest.raises(NotFoundError):
         trip_edit_service.check_edit(user_id, journey.id, base, copy.deepcopy(base))
+
+
+# ---------------------------------------------------------------------------
+# Journeys under way
+# ---------------------------------------------------------------------------
+
+
+def _under_way(journey):
+    """
+    Moves the journey so that it began yesterday, by the real clock: Lisbon
+    (4 days) is under way, Lagos still to come, and the flight was yesterday.
+    The app's rules do not allow a new transportation in the past.
+    """
+    from app.routes.db_util import recalculate_stage_dates
+
+    start = datetime.combine(date.today() - timedelta(days=1), datetime.min.time())
+    journey = db.session.get(Journey, journey.id)
+    journey.scheduled_start_time = start
+    journey.scheduled_end_time = start + timedelta(days=journey.duration_days - 1)
+    flight = journey.stages[0].transportations[0]
+    flight.start_time = start + timedelta(hours=8)
+    flight.arrival_time = start + timedelta(hours=11, minutes=30)
+    recalculate_stage_dates(journey)
+    db.session.commit()
+    return journey
+
+
+def test_what_already_happened_is_known_by_date():
+    base = {"start_date": "2027-05-01", "stages": [
+        {"id": 1, "duration_days": 4, "transportations": [{"id": 7, "start_time": "2027-05-01T08:00:00"}]},
+        {"id": 2, "duration_days": 4, "transportations": []},
+    ]}
+
+    # Lisbon (1-4 May) is over, Lagos (4-7 May) began on its first day
+    assert trip_edit_service.past_parts(base, date(2027, 5, 5), datetime(2027, 5, 5, 9)) == {
+        "ended_stage_ids": [1], "ongoing_stage_ids": [2], "transportation_ids": [7],
+    }
+    # On the shared day Lisbon is still going on and Lagos has not begun
+    assert trip_edit_service.past_parts(base, date(2027, 5, 4), datetime(2027, 5, 4, 9)) == {
+        "ended_stage_ids": [], "ongoing_stage_ids": [1], "transportation_ids": [7],
+    }
+    # On the first day only what has already left counts
+    assert trip_edit_service.past_parts(base, date(2027, 5, 1), datetime(2027, 5, 1, 7)) is None
+    assert trip_edit_service.past_parts(base, date(2027, 5, 1), datetime(2027, 5, 1, 9)) == {
+        "ended_stage_ids": [], "ongoing_stage_ids": [], "transportation_ids": [7],
+    }
+
+
+def test_a_journey_under_way_can_be_changed_from_today_on(user_id, journey):
+    journey = _under_way(journey)
+    base = _base(journey)
+    flight = copy.deepcopy(base["stages"][0]["transportations"][0])
+    draft = copy.deepcopy(base)
+    draft["stages"][0]["activities"].append({"name": "Fado evening", "place": "Alfama", "costs": 30})
+    draft["stages"][1]["budget"] = 700
+    draft["stages"].append({"title": "Faro", "country": "Portugal", "duration_days": 1, "budget": 100})
+
+    _, errors = trip_edit_service.check_edit(user_id, journey.id, base, draft)
+    assert errors == []
+    _apply(user_id, journey, draft)
+
+    updated = _base(journey)
+    assert [stage["title"] for stage in updated["stages"]] == ["Lisbon", "Lagos", "Faro"]
+    # The flight of yesterday passed the check and is unchanged
+    assert updated["stages"][0]["transportations"] == [flight]
+    assert updated["start_date"] == base["start_date"]
+    assert db.session.execute(db.select(Activity).filter_by(name="Fado evening")).scalar_one()
+
+
+def test_what_already_happened_stays(user_id, journey):
+    journey = _under_way(journey)
+    base = _base(journey)
+
+    def errors_of(change):
+        draft = copy.deepcopy(base)
+        change(draft)
+        return trip_edit_service.check_edit(user_id, journey.id, base, draft)[1]
+
+    def later_start(draft):
+        draft["start_date"] = date.today().isoformat()
+
+    def changed_flight(draft):
+        draft["stages"][0]["transportations"][0]["costs"] = 99
+
+    def removed_flight(draft):
+        draft["stages"][0]["transportations"] = []
+
+    def shortened_stage(draft):
+        draft["stages"][0]["duration_days"] = 1  # would have ended yesterday
+
+    def stage_before(draft):
+        draft["stages"].insert(0, {"title": "Porto", "country": "Portugal", "duration_days": 1, "budget": 50})
+
+    assert _locations(errors_of(later_start)) == ["start_date"]
+    assert "has already started" in errors_of(changed_flight)[0]["messages"][0]
+    assert _locations(errors_of(changed_flight)) == ["stages[0].transportations[0]"]
+    assert _locations(errors_of(removed_flight)) == ["stages"]
+    assert _locations(errors_of(shortened_stage)) == ["stages[0].duration_days"]
+    assert "'Lisbon'" in errors_of(stage_before)[0]["messages"][0]
+
+
+def test_a_stage_that_is_over_only_changes_its_budget(user_id, journey):
+    base = _base(journey)
+    # 5 May: Lisbon (1-4 May) is over, the traveller is in Lagos
+    today, now = date(2027, 5, 5), datetime(2027, 5, 5, 9)
+    budget = copy.deepcopy(base)
+    budget["stages"][0]["budget"] = 700
+    title = copy.deepcopy(budget)
+    title["stages"][0]["title"] = "Lisboa"
+    activity = copy.deepcopy(base)
+    activity["stages"][0]["activities"] = []
+
+    assert trip_edit_service.check_edit(user_id, journey.id, base, budget, today, now)[1] == []
+    for draft in (title, activity):
+        errors = trip_edit_service.check_edit(user_id, journey.id, base, draft, today, now)[1]
+        assert _locations(errors) == ["stages[0]"]
+        assert "is over" in errors[0]["messages"][0]
+
+
+def test_a_journey_that_is_over_has_ended(journey):
+    journey = db.session.get(Journey, journey.id)
+
+    assert not trip_edit_service.has_ended(journey, date(2027, 5, 7))
+    assert trip_edit_service.has_ended(journey, date(2027, 5, 8))
 
 
 # ---------------------------------------------------------------------------

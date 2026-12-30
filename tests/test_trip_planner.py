@@ -710,6 +710,7 @@ def test_an_edit_turn_reads_the_journey_and_checks_the_changes(user_id):
     assert client.calls[0]["system"] == service.EDIT_SYSTEM_PROMPT
     context = json.loads(_tool_results(client.calls[1])["c1"]["content"])
     assert context["journey_to_edit"] == base
+    assert "already_happened" not in context
     assert json.loads(_tool_results(client.calls[2])["s1"]["content"]) == {
         "saved": True, "valid": True, "errors": [],
     }
@@ -717,6 +718,23 @@ def test_an_edit_turn_reads_the_journey_and_checks_the_changes(user_id):
     # Only checked: the journey is unchanged
     assert db.session.get(Journey, journey_id).costs.budget == 2000
     assert _count(Journey) == 1
+
+
+def test_an_edit_during_the_journey_tells_what_already_happened(user_id):
+    journey_id = _existing_journey(user_id)
+    base = _edited(user_id, journey_id)
+    client = _planning_client(copy.deepcopy(base))
+
+    # 2 May: the traveller is in Lisbon
+    service.run_turn(
+        user_id, [], "Change it", client=client, search=_search, today=date(2027, 5, 2),
+        edit=service.EditTarget(journey_id, base),
+    )
+
+    context = json.loads(_tool_results(client.calls[1])["c1"]["content"])
+    assert context["already_happened"]["ongoing_stage_ids"] == [base["stages"][0]["id"]]
+    assert context["already_happened"]["ended_stage_ids"] == []
+    assert "already_happened" in service.EDIT_SYSTEM_PROMPT
 
 
 def test_a_new_plan_has_no_journey_to_edit(user_id):
@@ -796,19 +814,32 @@ def test_changes_made_in_the_app_meanwhile_are_not_overwritten(client, auth_head
     assert plan["chat"][-2]["text"] == "Again"
 
 
-def test_only_own_journeys_that_have_not_started_can_be_edited(client, auth_header, user_id, fake_turn):
+def test_only_own_journeys_that_are_not_over_can_be_edited(client, auth_header, user_id, fake_turn):
     headers = auth_header(user_id)
     journey_id = _existing_journey(user_id)
 
     assert _start(client, headers, "x", journeyId=99999).status_code == 404
     assert _start(client, headers, "x", journeyId="1").status_code == 400
 
-    db.session.get(Journey, journey_id).scheduled_start_time = datetime(2020, 1, 1)
+    journey = db.session.get(Journey, journey_id)
+    journey.scheduled_start_time = datetime(2020, 1, 1)
+    journey.scheduled_end_time = datetime(2020, 1, 7)
     db.session.commit()
     response = _start(client, headers, "x", journeyId=journey_id)
 
     assert response.status_code == 409
     assert _count(TripPlan) == 0
+
+
+def test_a_journey_under_way_can_be_edited(client, auth_header, user_id, fake_turn):
+    headers = auth_header(user_id)
+    journey_id = _existing_journey(user_id)
+    journey = db.session.get(Journey, journey_id)
+    journey.scheduled_start_time = datetime.combine(date.today() - timedelta(days=1), datetime.min.time())
+    journey.scheduled_end_time = journey.scheduled_start_time + timedelta(days=6)
+    db.session.commit()
+
+    assert _start(client, headers, "x", journeyId=journey_id).status_code == 202
 
 
 def test_an_edit_of_a_deleted_journey_cannot_be_applied(client, auth_header, user_id, fake_turn):
