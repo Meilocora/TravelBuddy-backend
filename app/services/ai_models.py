@@ -8,9 +8,15 @@ configured model: its default, which an environment variable can override.
 ``GET /user/ai-models`` lists the models, most capable first, with a short
 comment and a rough cost estimate per feature, so the app can show what a
 request will roughly cost before it is sent.
+
+The estimate starts from a typical token use per feature and the list
+prices. Once real requests exist, their costs calibrate it: the median ratio
+of real to estimated cost scales the estimate, per model where that model
+has enough requests, otherwise per feature.
 """
 
 from dataclasses import dataclass
+from statistics import median
 
 from app.services import ai_usage_service
 from app.services.claude_common import PRICES, WEB_SEARCH_PRICE
@@ -72,33 +78,89 @@ def parse_model(value) -> str | None:
     return value
 
 
+# Real requests read per feature for the calibration
+CALIBRATION_REQUESTS = 100
+# Requests a model (or the feature) needs before its own ratio is used
+MIN_CALIBRATION_REQUESTS = 3
+# A few odd requests (e.g. one that failed early) must not make the
+# estimate absurd: the ratio stays within these bounds
+MIN_FACTOR, MAX_FACTOR = 0.1, 10.0
+
+
 def estimate_cost(feature: str, model_id: str) -> float:
-    """Rough USD cost of one typical request of ``feature`` with ``model_id``."""
+    """Rough USD cost of one typical request of ``feature`` with ``model_id``, from list prices."""
     usage = TYPICAL_USAGE[feature]
     price = PRICES[model_id]
     tokens = usage.input_tokens * price.input + usage.output_tokens * price.output
     return round(tokens / 1_000_000 + usage.web_searches * WEB_SEARCH_PRICE, 4)
 
 
-def catalog(default_models: dict[str, str]) -> dict:
+@dataclass(frozen=True)
+class Calibration:
+    """How much more (> 1) or less (< 1) real requests cost than the list-price estimate."""
+
+    by_model: dict[str, float]
+    feature: float | None
+    requests: int
+
+    def factor(self, model_id: str) -> float:
+        return self.by_model.get(model_id) or self.feature or 1.0
+
+
+def calibrate(feature: str, recent: list[tuple[str, float]]) -> Calibration:
+    """
+    Compares ``recent`` real requests (``(model, cost)``, newest first) with
+    the estimate. Models no longer offered are ignored.
+    """
+    ratios: dict[str, list[float]] = {}
+    for model_id, cost in recent:
+        if model_id in MODEL_IDS and cost > 0:
+            ratios.setdefault(model_id, []).append(cost / estimate_cost(feature, model_id))
+
+    def bounded_median(values):
+        if len(values) < MIN_CALIBRATION_REQUESTS:
+            return None
+        return min(MAX_FACTOR, max(MIN_FACTOR, median(values)))
+
+    every_ratio = [ratio for values in ratios.values() for ratio in values]
+    return Calibration(
+        by_model={
+            model_id: factor
+            for model_id, values in ratios.items()
+            if (factor := bounded_median(values)) is not None
+        },
+        feature=bounded_median(every_ratio),
+        requests=len(every_ratio),
+    )
+
+
+def calibrated_cost(feature: str, model_id: str, calibration: Calibration) -> float:
+    return round(estimate_cost(feature, model_id) * calibration.factor(model_id), 4)
+
+
+def catalog(default_models: dict[str, str], recent_costs: dict[str, list[tuple[str, float]]]) -> dict:
     """
     The models for the app's model picker.
 
     ``default_models`` maps each feature to the model it uses when the
-    request names none.
+    request names none; ``recent_costs`` maps it to its latest real requests
+    (see ``calibrate``). ``estimateBasedOnRequests`` says how many real
+    requests the estimates rest on (0: list prices only).
     """
+    features = {}
+    for feature in TYPICAL_USAGE:
+        calibration = calibrate(feature, recent_costs.get(feature, []))
+        features[feature] = {
+            "default": default_models[feature],
+            "estimatedCostUsd": {
+                model_id: calibrated_cost(feature, model_id, calibration) for model_id in MODEL_IDS
+            },
+            "estimateBasedOnRequests": calibration.requests,
+        }
     return {
         "models": [
             {"id": model.id, "name": model.name, "description": model.description}
             for model in MODELS
         ],
-        "features": {
-            feature: {
-                "default": default_models[feature],
-                "estimatedCostUsd": {
-                    model_id: estimate_cost(feature, model_id) for model_id in MODEL_IDS
-                },
-            }
-            for feature in TYPICAL_USAGE
-        },
+        "features": features,
     }

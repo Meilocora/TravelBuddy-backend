@@ -160,7 +160,7 @@ def _add_place(user_id, stage, country, draft, path, errors):
             favorite=False,
             latitude=draft.latitude,
             longitude=draft.longitude,
-            link=draft.link,
+            link=draft.link_or_source(),
         )
         db.session.add(place)
     if stage not in place.stages:

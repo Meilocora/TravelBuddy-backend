@@ -57,4 +57,8 @@ def get_ai_models(current_user):
         ai_usage_service.JOURNEY_ANALYSIS: journey_analysis_service.configured_model(),
         ai_usage_service.TRIP_PLANNER: trip_planner_service.configured_model(),
     }
-    return jsonify(ai_models.catalog(defaults)), 200
+    recent_costs = {
+        feature: ai_usage_service.recent_costs(feature, ai_models.CALIBRATION_REQUESTS)
+        for feature in defaults
+    }
+    return jsonify(ai_models.catalog(defaults, recent_costs)), 200

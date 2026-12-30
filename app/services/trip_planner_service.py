@@ -168,6 +168,11 @@ How to work:
   accommodations, transport connections with typical durations and prices,
   and activities. Put the pages you relied on into `sources`, and an
   official or booking page into `link` where one exists.
+- Give every stage 3 to 6 places to visit that fit the traveller: sights,
+  viewpoints, neighbourhoods, markets, museums or nature spots, each with a
+  short description, coordinates and the page you found it on. Places are
+  what the traveller can see on their own; bookable tours or tickets are
+  activities. Fewer places are fine for a pure travel day.
 - Every latitude and longitude comes from {GEOCODE_TOOL_NAME}; never write
   coordinates from memory. Transportations need coordinates for departure
   and arrival.
