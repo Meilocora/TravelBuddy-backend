@@ -318,6 +318,8 @@ write such drafts; until then they can be written by hand. No AI is involved.
   on) is accepted on every part but not saved yet. Only a place to visit
   without a `link` keeps one: its first `http(s)` source of at most 200
   characters becomes its link.
+- Every part except the journey may carry an `id`. It is only used when the
+  planner edits an existing journey; the import of a new journey ignores it.
 - Every part is checked with the same validators as the app's forms, so a
   draft has to follow the same rules (title lengths, unique stage titles,
   stages within the journey's days and budget, coordinates for transportations).
@@ -337,7 +339,8 @@ write such drafts; until then they can be written by hand. No AI is involved.
 
 A chat in which Claude plans a journey with the user and writes it as a
 trip draft (see above). The user reviews the draft in the app and imports it;
-until then nothing in the journey tables changes.
+until then nothing in the journey tables changes. The planner can also
+change an existing journey (see [Editing a journey](#editing-a-journey-with-the-planner)).
 
 **How it works** (`app/services/trip_planner_service.py`): each message
 starts an agent turn. Claude can use five tools:
@@ -345,12 +348,12 @@ starts an agent turn. Claude can use five tools:
 | Tool | Runs on | Does |
 | ---- | ------- | ---- |
 | `web_search`, `web_fetch` | Anthropic's servers | Research routes, accommodations, connections and activities |
-| `get_user_context` | this backend | Today's date, the user's journeys (dates, stage titles) and countries |
+| `get_user_context` | this backend | Today's date, the user's journeys (dates, stage titles) and countries; when editing also `journey_to_edit` |
 | `geocode` | this backend | Coordinates from OpenStreetMap (at most 40 searches per turn) |
 | `save_draft` | this backend | Saves the draft and checks it with a dry run of the real import; the errors go back to Claude, which fixes them and saves again |
 
-The system prompt asks for 3 to 6 places to visit per stage (sights,
-viewpoints, neighbourhoods, markets ...), each with a short description,
+The system prompt asks for 3 to 6 places to visit per stage, when editing
+per new stage (sights, viewpoints, neighbourhoods, markets ...), each with a short description,
 coordinates and the page it was found on, which becomes the place's link
 on import if it has no other.
 
@@ -382,11 +385,12 @@ long turn whose app was closed for that long can be cut off.
 
 | Endpoint | Does |
 | -------- | ---- |
-| `POST /trip-planner/plans` | Starts a chat: `{"message": "...", "model": "claude-sonnet-5-5"}` → 202 `{"plan"}`; the first turn runs in the background |
-| `POST /trip-planner/plans/<id>/messages` | Continues the chat (same body and answer); 409 while a turn is running or after the import |
-| `GET /trip-planner/plans` | `{"plans": [{id, title, status, turnStatus, hasDraft, journeyId, costUsd, createdAt, updatedAt}]}`, newest first; `turnStatus` is `running`, `failed` or `null` |
-| `GET /trip-planner/plans/<id>` | `{"plan": {..., "chat": [{role, text, createdAt}], "draft", "draftErrors", "turn": {status, message, model, startedAt, steps: [{kind, detail, at}], costUsd, error} or null}}` |
-| `POST /trip-planner/plans/<id>/import` | Creates the journey from the draft in one transaction → 201 `{"journeyId"}`; 400 with `errors` if the draft is missing or not valid (anymore), 409 if already imported or a turn is running |
+| `POST /trip-planner/plans` | Starts a chat: `{"message": "...", "model": "claude-sonnet-5-5"}` → 202 `{"plan"}`; the first turn runs in the background. With `"journeyId": 42` the chat edits that journey (404 if unknown, 409 if it has started) |
+| `POST /trip-planner/plans/<id>/messages` | Continues the chat (same body and answer); 409 while a turn is running or after the import or apply |
+| `GET /trip-planner/plans` | `{"plans": [{id, title, status, kind, turnStatus, hasDraft, journeyId, costUsd, createdAt, updatedAt}]}`, newest first; `kind` is `new` or `edit`, `status` `planning`, `imported` or `applied`, `turnStatus` `running`, `failed` or `null` |
+| `GET /trip-planner/plans/<id>` | `{"plan": {..., "chat": [{role, text, createdAt}], "draft", "draftErrors", "changes", "turn": {status, message, model, startedAt, steps: [{kind, detail, at}], costUsd, error} or null}}`; `changes` only for edits |
+| `POST /trip-planner/plans/<id>/import` | Creates the journey from the draft in one transaction → 201 `{"journeyId"}`; 400 with `errors` if the draft is missing or not valid (anymore), 409 if already imported, a turn is running or the plan is an edit |
+| `POST /trip-planner/plans/<id>/apply` | Edits only: writes the changes into the journey in one transaction → 200 `{"journeyId"}`; 400 with `errors` if they cannot be applied, 409 if already applied, a turn is running, the plan is not an edit, or the journey was deleted, has started or was changed in the app since the planner read it |
 | `DELETE /trip-planner/plans/<id>` | Deletes the chat; an imported journey stays. A running turn finishes without saving, its cost is still recorded |
 
 A failed turn leaves the chat as it was and counts its cost; 503 means
@@ -397,6 +401,50 @@ the tokens. A full planning turn with Claude Sonnet 5.5 costs very roughly
 20 cents to a dollar, depending on the length of the trip and the research;
 answers to a short question cost a few cents. These are estimates: every
 answer carries its real `costUsd`, and the costs appear in the profile stats.
+
+#### Editing a journey with the planner
+
+A chat started with a `journeyId` changes that journey instead of planning a
+new one (`app/services/trip_edit_service.py`, migration `0009` adds
+`trip_plans.base_draft`):
+
+1. The journey is exported as a trip draft in which every stage,
+   accommodation, transportation, activity and place to visit carries its
+   `id`. It is stored as the plan's `base_draft` and given to Claude as
+   `journey_to_edit`; Claude gets its own system prompt for edits.
+2. Claude saves the complete changed journey with `save_draft`: a part with
+   an `id` is kept and changed, a part without one is new, and a part it
+   leaves out is removed. A part cannot move to another stage with its id.
+3. Every saved draft is checked: the ids must belong to the journey, and the
+   changed journey must follow the rules of a new one. For that the check
+   deletes the journey inside the transaction, imports the draft as if it
+   were new (so its own name and stage titles do not count as taken, and the
+   dates are only compared with the other journeys) and rolls everything back.
+4. `GET /plans/<id>` returns the `changes`, in the order the app shows them:
+   `[{action: "added" | "changed" | "removed", kind: "journey" | "stage" |
+   "accommodation" | "transportation" | "activity" | "place", name, stage,
+   fields: [{field, old, new}]}]` (`fields` only for changed parts; a stage
+   that moved among the others has a `position` field).
+5. `POST /plans/<id>/apply` changes the existing rows, so everything the
+   draft does not describe stays: spendings, photos, analyses and the
+   `visited` and `favorite` marks of places. Dates and costs are
+   recalculated. Then the plan is `applied` and takes no more messages.
+
+Safeguards:
+
+- **Changes made in the app meanwhile are not overwritten:** applying first
+  compares the journey with `base_draft`. If it differs, nothing is applied
+  (409). The next message then continues from the current version: the
+  draft written for the old one is dropped and Claude is told to read the
+  journey again.
+- **Nothing recorded is lost:** stages with spendings or photos cannot be
+  removed by the planner. Places to visit are only assigned to stages or
+  removed from one, never changed or deleted.
+- **Only journeys that have not started** can be edited: the app's rules do
+  not allow a start date in the past, so no draft for such a journey would
+  be valid.
+- An empty accommodation (the app creates one with every stage) counts as
+  none; removing the accommodation empties it instead of deleting the row.
 
 ---
 
@@ -979,7 +1027,8 @@ Design principles:
 - [x] Web research with web search and web fetch, including sources in the draft
 - [x] Geocoding of places and accommodations in the backend
 - [x] Chat UI with progress updates (frontend / Expo): turns run in the background, the app polls their steps
-- [ ] Editing existing journeys via chat, with the draft shown as a diff against the journey
+- [x] Editing existing journeys via chat, with the changes shown against the journey (backend)
+- [ ] Editing existing journeys via chat in the app (frontend)
 
 #### Quality & cost
 

@@ -381,14 +381,17 @@ class TripPlan(BaseModel):
     A chat with the trip planning agent and the trip draft it wrote.
 
     The draft becomes a journey only when the user imports it; until then
-    nothing in the journey tables changes.
+    nothing in the journey tables changes. A plan that edits an existing
+    journey (``base_draft`` set) changes that journey when the user applies
+    the draft.
     """
     __tablename__ = 'trip_plans'
     __table_args__: ClassVar[dict] = {'extend_existing': True}
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     title: Mapped[str] = mapped_column(String(100), nullable=False)
-    # 'planning' while the chat goes on, 'imported' once the journey exists
+    # 'planning' while the chat goes on, 'imported' once the journey exists,
+    # 'applied' once the changes of an edit are in the journey
     status: Mapped[str] = mapped_column(String(20), nullable=False)
     # The conversation as the Claude API needs it again (tool calls, search
     # results ...), read and written as a whole
@@ -398,6 +401,9 @@ class TripPlan(BaseModel):
     # The latest trip draft (see app.services.trip_draft) and its errors
     draft: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     draft_errors: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # Only when editing a journey: the journey as the planner read it (see
+    # app.services.trip_edit_service), to show and apply the changes against
+    base_draft: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # The turn the agent is working on, or the last one that failed:
     # {status, message, model, startedAt, steps, costUsd, error}; None when idle
     turn: Mapped[dict | None] = mapped_column(JSON, nullable=True)
@@ -409,7 +415,7 @@ class TripPlan(BaseModel):
 
     # Foreign keys to the parents
     user_id: Mapped[int] = mapped_column(Integer, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
-    # The imported journey; deleting the journey keeps the chat
+    # The imported or edited journey; deleting the journey keeps the chat
     journey_id: Mapped[int | None] = mapped_column(Integer, ForeignKey('journeys.id', ondelete='SET NULL'), nullable=True)
 
     # Define the relationship to the parent

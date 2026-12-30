@@ -2,8 +2,10 @@
 Trip drafts: a complete journey plan that is not saved yet.
 
 A draft mirrors journey → stages → accommodation, transportations,
-activities and places to visit. Later the trip planning agent will write
-drafts; until then they are written by hand (tests, API clients).
+activities and places to visit. The trip planning agent writes drafts, for
+a new journey or as the changed version of an existing one; then ``id``
+links a part to the stage, accommodation ... it stands for (see
+``trip_edit_service``). A new journey ignores the ids.
 
 The schema only checks the structure and the types. The rules (lengths,
 budgets, durations, unique titles ...) stay in the existing validators: the
@@ -33,6 +35,8 @@ class _DraftPart(BaseModel):
 
 
 class AccommodationDraft(_DraftPart):
+    # Set when editing a journey: the part it stands for; none for a new part
+    id: int | None = None
     place: str
     costs: float = 0
     booked: bool = False
@@ -45,6 +49,8 @@ class AccommodationDraft(_DraftPart):
 class TransportationDraft(_DraftPart):
     """The arrival at the stage, like a transportation in the app."""
 
+    # Set when editing a journey: the part it stands for; none for a new part
+    id: int | None = None
     type: TransportationType
     start_time: datetime
     arrival_time: datetime
@@ -60,6 +66,8 @@ class TransportationDraft(_DraftPart):
 
 
 class ActivityDraft(_DraftPart):
+    # Set when editing a journey: the part it stands for; none for a new part
+    id: int | None = None
     name: str
     description: str = ''
     place: str = ''
@@ -78,6 +86,8 @@ PLACE_LINK_MAX_LENGTH = 200
 class PlaceDraft(_DraftPart):
     """A place to visit in the stage's country; it is assigned to the stage."""
 
+    # Set when editing a journey: the part it stands for; none for a new part
+    id: int | None = None
     name: str
     description: str = ''
     link: str = ''
@@ -101,6 +111,8 @@ class PlaceDraft(_DraftPart):
 
 
 class StageDraft(_DraftPart):
+    # Set when editing a journey: the part it stands for; none for a new part
+    id: int | None = None
     title: str
     country: str
     duration_days: int
