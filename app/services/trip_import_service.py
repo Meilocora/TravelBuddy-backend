@@ -68,7 +68,7 @@ def _form_errors(path, form_values):
     return errors
 
 
-def _custom_countries(user_id, names, errors):
+def custom_countries(user_id, names, errors):
     """
     Returns the user's custom countries for ``names`` by name.
 
@@ -87,25 +87,44 @@ def _custom_countries(user_id, names, errors):
     return countries
 
 
+def transportation_columns(draft):
+    """The ``Transportation`` columns for a draft transportation; times to the minute like the app's forms."""
+    form = transportation_form(draft)
+    return {
+        'type': draft.type,
+        'start_time': parseDateTime(form['start_time']['value']),
+        'arrival_time': parseDateTime(form['arrival_time']['value']),
+        'place_of_departure': draft.place_of_departure,
+        'departure_latitude': draft.departure_latitude,
+        'departure_longitude': draft.departure_longitude,
+        'place_of_arrival': draft.place_of_arrival,
+        'arrival_latitude': draft.arrival_latitude,
+        'arrival_longitude': draft.arrival_longitude,
+        'transportation_costs': draft.costs,
+        'link': draft.link,
+    }
+
+
+def activity_columns(draft):
+    """The ``Activity`` columns for a draft activity."""
+    return {
+        'name': draft.name,
+        'description': draft.description,
+        'place': draft.place,
+        'costs': draft.costs,
+        'booked': draft.booked,
+        'latitude': draft.latitude,
+        'longitude': draft.longitude,
+        'link': draft.link,
+    }
+
+
 def _add_transportation(stage, draft, path, errors):
     form, is_valid = TransportationValidation.validate_transportation(transportation_form(draft))
     if not is_valid:
         errors.extend(_form_errors(path, form))
         return
-    db.session.add(Transportation(
-        stage_id=stage.id,
-        type=draft.type,
-        start_time=parseDateTime(form['start_time']['value']),
-        arrival_time=parseDateTime(form['arrival_time']['value']),
-        place_of_departure=draft.place_of_departure,
-        departure_latitude=draft.departure_latitude,
-        departure_longitude=draft.departure_longitude,
-        place_of_arrival=draft.place_of_arrival,
-        arrival_latitude=draft.arrival_latitude,
-        arrival_longitude=draft.arrival_longitude,
-        transportation_costs=draft.costs,
-        link=draft.link,
-    ))
+    db.session.add(Transportation(stage_id=stage.id, **transportation_columns(draft)))
 
 
 def _add_activity(stage, draft, path, errors):
@@ -113,17 +132,7 @@ def _add_activity(stage, draft, path, errors):
     if not is_valid:
         errors.extend(_form_errors(path, form))
         return
-    db.session.add(Activity(
-        stage_id=stage.id,
-        name=draft.name,
-        description=draft.description,
-        place=draft.place,
-        costs=draft.costs,
-        booked=draft.booked,
-        latitude=draft.latitude,
-        longitude=draft.longitude,
-        link=draft.link,
-    ))
+    db.session.add(Activity(stage_id=stage.id, **activity_columns(draft)))
 
 
 def _find_place(user_id, country, name):
@@ -136,7 +145,7 @@ def _find_place(user_id, country, name):
     ).scalars().first()
 
 
-def _add_place(user_id, stage, country, draft, path, errors):
+def add_place(user_id, stage, country, draft, path, errors):
     """
     Assigns the place to the stage.
 
@@ -187,7 +196,7 @@ def import_draft(user_id, payload):
     draft = parse_draft(payload)
 
     errors = []
-    countries = _custom_countries(user_id, draft.countries, errors)
+    countries = custom_countries(user_id, draft.countries, errors)
     if errors:
         raise DraftRejected(errors)
 
@@ -210,7 +219,7 @@ def import_draft(user_id, payload):
         for number, activity in enumerate(stage_draft.activities):
             _add_activity(stage, activity, f'{path}.activities[{number}]', errors)
         for number, place in enumerate(stage_draft.places_to_visit):
-            _add_place(
+            add_place(
                 user_id, stage, countries[stage_draft.country], place,
                 f'{path}.places_to_visit[{number}]', errors,
             )

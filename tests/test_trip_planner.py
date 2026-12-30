@@ -408,8 +408,8 @@ def fake_turn(monkeypatch):
 
     fake = Fake()
 
-    def run_turn(user_id, messages, user_message, model=None, progress=None):
-        calls.append({"messages": messages, "message": user_message, "model": model})
+    def run_turn(user_id, messages, user_message, model=None, progress=None, edit=None):
+        calls.append({"messages": messages, "message": user_message, "model": model, "edit": edit})
         fake.append(calls[-1])
         progress.step({"kind": "search", "detail": "Portugal"})
         if fake.error:
@@ -675,3 +675,150 @@ def test_invalid_requests_are_rejected(client, auth_header, user_id, fake_turn, 
     assert response.status_code == 400
     assert fake_turn == []
     assert _count(TripPlan) == 0
+
+
+# ---------------------------------------------------------------------------
+# Editing an existing journey
+# ---------------------------------------------------------------------------
+
+
+def _existing_journey(user_id):
+    from app.services import trip_import_service
+
+    journey = trip_import_service.import_draft(user_id, copy.deepcopy(DRAFT))
+    db.session.commit()
+    return journey.id
+
+
+def _edited(user_id, journey_id, **changes):
+    """The journey exported with its ids, with ``changes`` applied to it."""
+    from app.services import trip_edit_service
+
+    draft = trip_edit_service.journey_to_draft(db.session.get(Journey, journey_id))
+    draft.update(changes)
+    return draft
+
+
+def test_an_edit_turn_reads_the_journey_and_checks_the_changes(user_id):
+    journey_id = _existing_journey(user_id)
+    base = _edited(user_id, journey_id)
+    edit = service.EditTarget(journey_id, base)
+    client = _planning_client(_edited(user_id, journey_id, budget=2500))
+
+    result = service.run_turn(user_id, [], "More budget", client=client, search=_search, today=TODAY, edit=edit)
+
+    assert client.calls[0]["system"] == service.EDIT_SYSTEM_PROMPT
+    context = json.loads(_tool_results(client.calls[1])["c1"]["content"])
+    assert context["journey_to_edit"] == base
+    assert json.loads(_tool_results(client.calls[2])["s1"]["content"]) == {
+        "saved": True, "valid": True, "errors": [],
+    }
+    assert result.draft["budget"] == 2500
+    # Only checked: the journey is unchanged
+    assert db.session.get(Journey, journey_id).costs.budget == 2000
+    assert _count(Journey) == 1
+
+
+def test_a_new_plan_has_no_journey_to_edit(user_id):
+    client = _planning_client(copy.deepcopy(DRAFT))
+
+    service.run_turn(user_id, [], "Plan", client=client, search=_search, today=TODAY)
+
+    assert client.calls[0]["system"] == service.SYSTEM_PROMPT
+    assert "journey_to_edit" not in json.loads(_tool_results(client.calls[1])["c1"]["content"])
+
+
+def _start_edit(client, headers, journey_id, fake_turn, **changes):
+    fake_turn.draft = _edited(None, journey_id, **changes)
+    return _start(client, headers, "Change it", journeyId=journey_id)
+
+
+def test_an_edit_plan_shows_the_changes_and_applies_them(client, auth_header, user_id, fake_turn):
+    headers = auth_header(user_id)
+    journey_id = _existing_journey(user_id)
+
+    response = _start_edit(client, headers, journey_id, fake_turn, budget=2500)
+
+    assert response.status_code == 202
+    started = response.get_json()["plan"]
+    assert (started["kind"], started["journeyId"], started["title"]) == ("edit", journey_id, "Edit: Portugal Coast")
+    assert fake_turn[0]["edit"].journey_id == journey_id
+    plan = _plan(client, headers, started["id"])
+    assert plan["title"] == "Edit: Portugal Coast"
+    assert plan["changes"] == [{
+        "action": "changed", "kind": "journey", "name": "Portugal Coast", "stage": None,
+        "fields": [{"field": "budget", "old": 2000, "new": 2500}],
+    }]
+
+    applied = client.post(f"{URL}/{started['id']}/apply", headers=headers)
+
+    assert applied.status_code == 200
+    assert applied.get_json() == {"journeyId": journey_id}
+    assert db.session.get(Journey, journey_id).costs.budget == 2500
+    assert _plan(client, headers, started["id"])["status"] == "applied"
+    assert client.post(f"{URL}/{started['id']}/apply", headers=headers).status_code == 409
+    assert client.post(f"{URL}/{started['id']}/messages", json={"message": "x"}, headers=headers).status_code == 409
+
+
+def test_edit_and_new_plans_cannot_be_mixed_up(client, auth_header, user_id, fake_turn):
+    headers = auth_header(user_id)
+    journey_id = _existing_journey(user_id)
+    edit_id = _start_edit(client, headers, journey_id, fake_turn).get_json()["plan"]["id"]
+    fake_turn.draft = copy.deepcopy(DRAFT)
+    new_id = _start(client, headers).get_json()["plan"]["id"]
+
+    assert client.post(f"{URL}/{edit_id}/import", headers=headers).status_code == 409
+    assert client.post(f"{URL}/{new_id}/apply", headers=headers).status_code == 409
+    assert _plan(client, headers, new_id)["kind"] == "new"
+    assert _plan(client, headers, new_id)["changes"] == []
+
+
+def test_changes_made_in_the_app_meanwhile_are_not_overwritten(client, auth_header, user_id, fake_turn):
+    headers = auth_header(user_id)
+    journey_id = _existing_journey(user_id)
+    plan_id = _start_edit(client, headers, journey_id, fake_turn, budget=2500).get_json()["plan"]["id"]
+    db.session.get(Journey, journey_id).description = "Changed in the app"
+    db.session.commit()
+
+    response = client.post(f"{URL}/{plan_id}/apply", headers=headers)
+
+    assert response.status_code == 409
+    assert "changed in the app" in response.get_json()["error"]
+    assert db.session.get(Journey, journey_id).costs.budget == 2000
+
+    # The next message continues from the current version and tells the planner
+    fake_turn.draft = None
+    client.post(f"{URL}/{plan_id}/messages", json={"message": "Again"}, headers=headers)
+    assert service.JOURNEY_CHANGED_NOTE in fake_turn[-1]["message"]
+    assert fake_turn[-1]["edit"].base["description"] == "Changed in the app"
+    plan = _plan(client, headers, plan_id)
+    assert plan["draft"] is None
+    assert plan["chat"][-2]["text"] == "Again"
+
+
+def test_only_own_journeys_that_have_not_started_can_be_edited(client, auth_header, user_id, fake_turn):
+    headers = auth_header(user_id)
+    journey_id = _existing_journey(user_id)
+
+    assert _start(client, headers, "x", journeyId=99999).status_code == 404
+    assert _start(client, headers, "x", journeyId="1").status_code == 400
+
+    db.session.get(Journey, journey_id).scheduled_start_time = datetime(2020, 1, 1)
+    db.session.commit()
+    response = _start(client, headers, "x", journeyId=journey_id)
+
+    assert response.status_code == 409
+    assert _count(TripPlan) == 0
+
+
+def test_an_edit_of_a_deleted_journey_cannot_be_applied(client, auth_header, user_id, fake_turn):
+    headers = auth_header(user_id)
+    journey_id = _existing_journey(user_id)
+    plan_id = _start_edit(client, headers, journey_id, fake_turn, budget=2500).get_json()["plan"]["id"]
+    db.session.delete(db.session.get(Journey, journey_id))
+    db.session.commit()
+
+    response = client.post(f"{URL}/{plan_id}/apply", headers=headers)
+
+    assert response.status_code == 409
+    assert _count(TripPlan) == 1
