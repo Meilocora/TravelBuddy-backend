@@ -242,6 +242,35 @@ def test_existing_place_is_assigned_instead_of_duplicated(client, auth_header, u
     assert existing.favorite is True
 
 
+def test_place_without_link_gets_its_first_usable_source(client, auth_header, user_id):
+    draft = _draft()
+    draft["stages"][0]["places_to_visit"] = [
+        {"name": "Belem Tower", "link": "https://example.com/official",
+         "sources": ["https://example.com/blog"]},
+        {"name": "Alfama", "sources": [
+            "not a page",
+            "https://example.com/" + "x" * 200,  # too long for the link field
+            "https://example.com/alfama",
+            "https://example.com/other",
+        ]},
+        {"name": "Miradouro", "sources": ["ftp://example.com/file"]},
+    ]
+
+    response = client.post(URL, json=draft, headers=auth_header(user_id))
+
+    assert response.status_code == 201
+    links = {
+        place.name: place.link
+        for place in db.session.execute(db.select(PlaceToVisit)).scalars()
+    }
+    # A link of its own wins; otherwise the first source that fits; else none
+    assert links == {
+        "Belem Tower": "https://example.com/official",
+        "Alfama": "https://example.com/alfama",
+        "Miradouro": "",
+    }
+
+
 def test_body_must_be_a_json_object(client, auth_header, user_id):
     response = client.post(URL, json=["not", "a", "draft"], headers=auth_header(user_id))
 

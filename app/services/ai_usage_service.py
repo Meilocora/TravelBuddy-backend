@@ -55,3 +55,17 @@ def summary(user_id: int) -> dict:
         "requests": sum(item["requests"] for item in by_feature.values()),
         "byFeature": by_feature,
     }
+
+
+def recent_costs(feature: str, limit: int) -> list[tuple[str, float]]:
+    """
+    ``(model, cost_usd)`` of the latest ``limit`` paid requests of ``feature``,
+    newest first, over all users. Used to calibrate the cost estimates.
+    """
+    rows = db.session.execute(
+        db.select(AiUsage.model, AiUsage.cost_usd)
+        .where(AiUsage.feature == feature, AiUsage.cost_usd > 0)
+        .order_by(AiUsage.created_at.desc(), AiUsage.id.desc())
+        .limit(limit)
+    ).all()
+    return [(model, cost) for model, cost in rows]

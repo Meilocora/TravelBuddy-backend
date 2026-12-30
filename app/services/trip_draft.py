@@ -71,6 +71,10 @@ class ActivityDraft(_DraftPart):
     sources: list[str] = Field(default_factory=list)
 
 
+# Longest link a place to visit can store (``PlaceValidation``)
+PLACE_LINK_MAX_LENGTH = 200
+
+
 class PlaceDraft(_DraftPart):
     """A place to visit in the stage's country; it is assigned to the stage."""
 
@@ -80,6 +84,20 @@ class PlaceDraft(_DraftPart):
     latitude: Latitude = None
     longitude: Longitude = None
     sources: list[str] = Field(default_factory=list)
+
+    def link_or_source(self) -> str:
+        """
+        The link to store: ``link``, or else the first source that fits.
+
+        The planner often finds a place on a page without naming an official
+        one; that page is still the best way back to what it read.
+        """
+        if self.link:
+            return self.link
+        for source in self.sources:
+            if source.startswith(('https://', 'http://')) and len(source) <= PLACE_LINK_MAX_LENGTH:
+                return source
+        return ''
 
 
 class StageDraft(_DraftPart):
@@ -188,7 +206,7 @@ def place_form(place, country_id):
     return _form({
         'name': place.name,
         'description': place.description,
-        'link': place.link,
+        'link': place.link_or_source(),
         'latitude': place.latitude,
         'longitude': place.longitude,
         'visited': False,

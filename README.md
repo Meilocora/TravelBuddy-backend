@@ -251,7 +251,8 @@ model (older app versions) use the feature's default, which
 `PLACE_SUGGESTIONS_MODEL`, `JOURNEY_ANALYSIS_MODEL` or `TRIP_PLANNER_MODEL`
 can override. A model that is not offered returns 400.
 
-Rough cost of one typical request, most capable model first:
+Rough cost of one typical request from list prices, most capable model first
+(before any real requests exist, see below):
 
 | Model | Place suggestions | Journey analysis | Trip planner (one planning turn) |
 | ----- | ----------------- | ---------------- | -------------------------------- |
@@ -260,16 +261,24 @@ Rough cost of one typical request, most capable model first:
 | `claude-sonnet-5-5` | ~16 ¢ | ~8 ¢ (default) | ~63 ¢ (default) |
 | `claude-haiku-5-5` | ~1 ¢ (default) | under 1 ¢ | ~11 ¢ |
 
-The estimates come from the list prices and a typical token use per feature
+The estimates start from the list prices and a typical token use per feature
 (`TYPICAL_USAGE` in `app/services/ai_models.py`); every answer reports its
-real `costUsd`. `GET /user/ai-models` returns the models with a short comment
-and these estimates:
+real `costUsd`. The real costs then calibrate the estimates: the latest 100
+paid requests of a feature (over all users, from `ai_usages`) are compared
+with their list-price estimate, and the median ratio scales the estimate.
+A model with at least 3 such requests uses its own ratio, the others the
+feature's ratio; the ratio stays between 0.1 and 10, so a few odd requests
+cannot make the estimate absurd. `estimateBasedOnRequests` says how many
+real requests an estimate rests on (0: list prices only).
+
+`GET /user/ai-models` returns the models with a short comment and these
+estimates:
 
 ```json
 {
   "models": [{"id": "claude-fable-5-2", "name": "Claude Fable 5.2", "description": "Most capable. ..."}, ...],
   "features": {
-    "place_suggestions": {"default": "claude-haiku-5-5", "estimatedCostUsd": {"claude-fable-5-2": 0.64, ...}},
+    "place_suggestions": {"default": "claude-haiku-5-5", "estimatedCostUsd": {"claude-fable-5-2": 0.64, ...}, "estimateBasedOnRequests": 12},
     ...
   }
 }
@@ -306,7 +315,9 @@ write such drafts; until then they can be written by hand. No AI is involved.
 
 - Dates and times are ISO 8601. Unknown keys are rejected, so a misspelled
   field is not silently dropped. `sources` (web pages a recommendation is based
-  on) is accepted on every part but not saved yet.
+  on) is accepted on every part but not saved yet. Only a place to visit
+  without a `link` keeps one: its first `http(s)` source of at most 200
+  characters becomes its link.
 - Every part is checked with the same validators as the app's forms, so a
   draft has to follow the same rules (title lengths, unique stage titles,
   stages within the journey's days and budget, coordinates for transportations).
@@ -337,6 +348,11 @@ starts an agent turn. Claude can use five tools:
 | `get_user_context` | this backend | Today's date, the user's journeys (dates, stage titles) and countries |
 | `geocode` | this backend | Coordinates from OpenStreetMap (at most 40 searches per turn) |
 | `save_draft` | this backend | Saves the draft and checks it with a dry run of the real import; the errors go back to Claude, which fixes them and saves again |
+
+The system prompt asks for 3 to 6 places to visit per stage (sights,
+viewpoints, neighbourhoods, markets ...), each with a short description,
+coordinates and the page it was found on, which becomes the place's link
+on import if it has no other.
 
 No tool can change a journey, so text on a web page that tries to steer
 Claude (prompt injection) can at most change the draft, which the user sees

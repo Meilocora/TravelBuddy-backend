@@ -190,3 +190,101 @@ def test_cost_estimates_match_the_known_ranges():
     assert 0.005 <= ai_models.estimate_cost("place_suggestions", "claude-haiku-5-5") <= 0.02
     assert 0.03 <= ai_models.estimate_cost("journey_analysis", "claude-sonnet-5-5") <= 0.10
     assert 0.20 <= ai_models.estimate_cost("trip_planner", "claude-sonnet-5-5") <= 1.00
+
+
+
+# ---------------------------------------------------------------------------
+# Cost estimates calibrated by real requests
+# ---------------------------------------------------------------------------
+
+SONNET = "claude-sonnet-5-5"
+HAIKU = "claude-haiku-5-5"
+OPUS = "claude-opus-5-5"
+
+
+def test_estimate_without_real_requests_uses_list_prices():
+    from app.services import ai_models
+
+    calibration = ai_models.calibrate("journey_analysis", [])
+
+    assert calibration.requests == 0
+    assert ai_models.calibrated_cost("journey_analysis", SONNET, calibration) == ai_models.estimate_cost(
+        "journey_analysis", SONNET
+    )
+
+
+def test_model_with_enough_requests_uses_its_own_median():
+    from app.services import ai_models
+
+    base = ai_models.estimate_cost("trip_planner", SONNET)
+    # Median ratio 2; the outlier at 9x does not move it
+    recent = [(SONNET, base * 2), (SONNET, base * 1.5), (SONNET, base * 9), (SONNET, base * 2.5)]
+
+    calibration = ai_models.calibrate("trip_planner", recent)
+
+    assert calibration.requests == 4
+    assert ai_models.calibrated_cost("trip_planner", SONNET, calibration) == pytest.approx(base * 2.25, abs=1e-4)
+
+
+def test_models_with_few_requests_use_the_features_ratio():
+    """Real costs of other models are a better guess than the list price alone."""
+    from app.services import ai_models
+
+    sonnet = ai_models.estimate_cost("place_suggestions", SONNET)
+    haiku = ai_models.estimate_cost("place_suggestions", HAIKU)
+    recent = [(SONNET, sonnet * 0.5)] * 3 + [(HAIKU, haiku * 0.5)]
+
+    calibration = ai_models.calibrate("place_suggestions", recent)
+
+    assert ai_models.calibrated_cost("place_suggestions", HAIKU, calibration) == pytest.approx(haiku * 0.5, abs=1e-4)
+    opus = ai_models.estimate_cost("place_suggestions", OPUS)
+    assert ai_models.calibrated_cost("place_suggestions", OPUS, calibration) == pytest.approx(opus * 0.5, abs=1e-4)
+
+
+def test_calibration_ignores_unknown_models_free_requests_and_stays_bounded():
+    from app.services import ai_models
+
+    base = ai_models.estimate_cost("journey_analysis", SONNET)
+    recent = [(SONNET, base * 1000)] * 3 + [("claude-old-model", 5.0)] * 3 + [(SONNET, 0.0)]
+
+    calibration = ai_models.calibrate("journey_analysis", recent)
+
+    assert calibration.requests == 3
+    assert calibration.factor(SONNET) == ai_models.MAX_FACTOR
+
+
+def test_recent_costs_are_the_latest_paid_requests_of_the_feature(app):
+    alice = _make_user("alice")
+    bob = _make_user("bob")
+    for cost in (0.1, 0.2, 0.3):
+        ai_usage_service.record(alice, "trip_planner", SONNET, cost)
+    ai_usage_service.record(bob, "trip_planner", OPUS, 0.4)
+    ai_usage_service.record(bob, "trip_planner", OPUS, 0.0)
+    ai_usage_service.record(alice, "journey_analysis", SONNET, 9.0)
+    db.session.commit()
+
+    recent = ai_usage_service.recent_costs("trip_planner", limit=3)
+
+    # Over all users, newest first, without free requests and other features
+    assert recent == [(OPUS, 0.4), (SONNET, 0.3), (SONNET, 0.2)]
+
+
+def test_ai_models_estimates_follow_real_costs(client, auth_header, route_graph_data):
+    from app.services import ai_models
+
+    user_id = route_graph_data["user_id"]
+    for _ in range(3):
+        ai_usage_service.record(user_id, "trip_planner", SONNET, 0.30)
+    db.session.commit()
+
+    body = client.get("/user/ai-models", headers=auth_header(user_id)).get_json()
+
+    planner = body["features"]["trip_planner"]
+    assert planner["estimateBasedOnRequests"] == 3
+    assert planner["estimatedCostUsd"][SONNET] == pytest.approx(0.30, abs=1e-4)
+    # Other models are scaled by the same ratio
+    ratio = 0.30 / ai_models.estimate_cost("trip_planner", SONNET)
+    assert planner["estimatedCostUsd"][OPUS] == pytest.approx(
+        ai_models.estimate_cost("trip_planner", OPUS) * ratio, abs=1e-4
+    )
+    assert body["features"]["journey_analysis"]["estimateBasedOnRequests"] == 0
