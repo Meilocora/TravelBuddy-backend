@@ -385,12 +385,12 @@ long turn whose app was closed for that long can be cut off.
 
 | Endpoint | Does |
 | -------- | ---- |
-| `POST /trip-planner/plans` | Starts a chat: `{"message": "...", "model": "claude-sonnet-5-5"}` → 202 `{"plan"}`; the first turn runs in the background. With `"journeyId": 42` the chat edits that journey (404 if unknown, 409 if it has started) |
+| `POST /trip-planner/plans` | Starts a chat: `{"message": "...", "model": "claude-sonnet-5-5"}` → 202 `{"plan"}`; the first turn runs in the background. With `"journeyId": 42` the chat edits that journey (404 if unknown, 409 if it is over) |
 | `POST /trip-planner/plans/<id>/messages` | Continues the chat (same body and answer); 409 while a turn is running or after the import or apply |
 | `GET /trip-planner/plans` | `{"plans": [{id, title, status, kind, turnStatus, hasDraft, journeyId, costUsd, createdAt, updatedAt}]}`, newest first; `kind` is `new` or `edit`, `status` `planning`, `imported` or `applied`, `turnStatus` `running`, `failed` or `null` |
 | `GET /trip-planner/plans/<id>` | `{"plan": {..., "chat": [{role, text, createdAt}], "draft", "draftErrors", "changes", "turn": {status, message, model, startedAt, steps: [{kind, detail, at}], costUsd, error} or null}}`; `changes` only for edits |
 | `POST /trip-planner/plans/<id>/import` | Creates the journey from the draft in one transaction → 201 `{"journeyId"}`; 400 with `errors` if the draft is missing or not valid (anymore), 409 if already imported, a turn is running or the plan is an edit |
-| `POST /trip-planner/plans/<id>/apply` | Edits only: writes the changes into the journey in one transaction → 200 `{"journeyId"}`; 400 with `errors` if they cannot be applied, 409 if already applied, a turn is running, the plan is not an edit, or the journey was deleted, has started or was changed in the app since the planner read it |
+| `POST /trip-planner/plans/<id>/apply` | Edits only: writes the changes into the journey in one transaction → 200 `{"journeyId"}`; 400 with `errors` if they cannot be applied, 409 if already applied, a turn is running, the plan is not an edit, or the journey was deleted, is over or was changed in the app since the planner read it |
 | `DELETE /trip-planner/plans/<id>` | Deletes the chat; an imported journey stays. A running turn finishes without saving, its cost is still recorded |
 
 A failed turn leaves the chat as it was and counts its cost; 503 means
@@ -440,9 +440,17 @@ Safeguards:
 - **Nothing recorded is lost:** stages with spendings or photos cannot be
   removed by the planner. Places to visit are only assigned to stages or
   removed from one, never changed or deleted.
-- **Only journeys that have not started** can be edited: the app's rules do
-  not allow a start date in the past, so no draft for such a journey would
-  be valid.
+- **During the journey, what already happened stays.** A journey can be
+  edited until its last day. Once it has begun, the context tells Claude
+  `already_happened` (the stages that are over, the ones under way and the
+  transportations that have already started), and the check enforces it:
+  the start date stays; stages that are over stay first and unchanged (only
+  their budget may change, e.g. to move what was left to a later stage);
+  the stages under way follow, keep their ids and last at least until
+  today; transportations that have started stay unchanged in their stage.
+  New stages can only follow. The kept past transportations are left out of
+  the check's import, because the app's rules do not allow a new
+  transportation in the past. Journeys that are over get a 409.
 - An empty accommodation (the app creates one with every stage) counts as
   none; removing the accommodation empties it instead of deleting the row.
 

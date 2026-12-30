@@ -239,6 +239,13 @@ How to work:
   add it to the other stage without id. A place to visit with an id stays
   as it is; leaving it out only removes it from that stage.
 - Stages with recorded spendings or photos cannot be removed.
+- If the context has `already_happened`, the traveller is on this journey
+  now (see `today`), and what already happened stays: the start date; the
+  stages in `ended_stage_ids`, first and unchanged with their ids (only
+  their budget may change); then the stages in `ongoing_stage_ids`, with
+  their ids, lasting at least until today; and the transportations in
+  `transportation_ids`, unchanged. New stages and transportations start
+  today or later. Plan from where the traveller is now.
 - A new stage gets 3 to 6 places to visit; add places to existing stages
   only when the traveller asks for it.
 {_RESEARCH}
@@ -342,8 +349,16 @@ def user_context(user_id: int, today: date, edit: EditTarget | None = None) -> d
                 db.select(CustomCountry.name).filter_by(user_id=user_id)
             ).scalars().all()
         ),
-        **({"journey_to_edit": edit.base} if edit else {}),
+        **(_edit_context(edit, today) if edit else {}),
     }
+
+
+def _edit_context(edit: EditTarget, today: date) -> dict:
+    context = {"journey_to_edit": edit.base}
+    past = trip_edit_service.past_parts(edit.base, today)
+    if past is not None:
+        context["already_happened"] = past
+    return context
 
 
 class _PlannerTools:
@@ -412,7 +427,7 @@ class _PlannerTools:
         try:
             if self._edit:
                 data, errors = trip_edit_service.check_edit(
-                    self._user_id, self._edit.journey_id, self._edit.base, payload,
+                    self._user_id, self._edit.journey_id, self._edit.base, payload, self._today,
                 )
             else:
                 data, errors = self._check_new(payload)
@@ -713,12 +728,12 @@ def is_closed(plan: TripPlan) -> bool:
     return plan.status in (IMPORTED, APPLIED)
 
 
-def has_started(journey: Journey, today: date | None = None) -> bool:
+def has_ended(journey: Journey, today: date | None = None) -> bool:
     """
-    Journeys that have started cannot be edited with the planner: the app's
-    rules do not allow a start date in the past, so no draft would be valid.
+    A journey that is over cannot be changed with the planner. One under way
+    can: what already happened stays (see ``trip_edit_service.past_parts``).
     """
-    return journey.scheduled_start_time.date() < (today or date.today())
+    return trip_edit_service.has_ended(journey, today)
 
 
 def create_edit_plan(user_id: int, journey: Journey, user_message: str) -> TripPlan:

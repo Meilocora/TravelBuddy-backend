@@ -27,10 +27,18 @@ Places to visit belong to the user and may be assigned to several stages;
 the planner only assigns them to stages or removes them from one, it never
 changes or deletes a place.
 
+**Journeys under way.** What already happened stays (``past_parts``): the
+start date, the stages that are over (only their budget may change), the
+stage the traveller is in, which keeps its place and lasts at least until
+today, and the transportations that have already started. New stages and
+transportations can only follow. The kept past transportations are left out
+of the check's import, because the app's rules do not allow a new
+transportation in the past.
+
 Like every service, it only flushes: the caller commits or rolls back.
 """
 
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 
 from app.models import (
     Accommodation,
@@ -173,6 +181,146 @@ def journey_to_draft(journey: Journey) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Journeys under way
+# ---------------------------------------------------------------------------
+
+
+def _stage_days(start: date, durations: list[int]) -> list[tuple[date, date]]:
+    """
+    ``(first day, last day)`` of each stage. Consecutive stages share a day,
+    as in ``recalculate_stage_dates``.
+    """
+    days, current = [], start
+    for duration in durations:
+        last = current + timedelta(days=duration - 1)
+        days.append((current, last))
+        current = last
+    return days
+
+
+def past_parts(base: dict, today: date | None = None, now: datetime | None = None) -> dict | None:
+    """
+    The parts of the journey ``base`` that already happened, or ``None`` if
+    nothing did:
+
+    - ``ended_stage_ids``: stages whose last day is before today,
+    - ``ongoing_stage_ids``: stages that began before today and end today or later,
+    - ``transportation_ids``: transportations that started before ``now``.
+    """
+    today = today or date.today()
+    now = now or datetime.now()
+    start = date.fromisoformat(base['start_date'])
+    days = _stage_days(start, [stage['duration_days'] for stage in base['stages']])
+    ended, ongoing = [], []
+    for stage, (first, last) in zip(base['stages'], days, strict=True):
+        if last < today:
+            ended.append(stage['id'])
+        elif first < today:
+            ongoing.append(stage['id'])
+    transportations = [
+        item['id']
+        for stage in base['stages']
+        for item in stage['transportations']
+        if datetime.fromisoformat(item['start_time']) < now
+    ]
+    if start >= today and not transportations:
+        return None
+    return {
+        'ended_stage_ids': ended,
+        'ongoing_stage_ids': ongoing,
+        'transportation_ids': transportations,
+    }
+
+
+def has_ended(journey: Journey, today: date | None = None) -> bool:
+    """A journey that is over cannot be changed with the planner any more."""
+    end = journey.scheduled_end_time or journey.scheduled_start_time + timedelta(days=journey.duration_days - 1)
+    return end.date() < (today or date.today())
+
+
+def _started_stage_errors(base: dict, data: dict, past: dict, today: date) -> list:
+    """The stages that have begun stay first, in their order; those that are over stay as they are."""
+    started = past['ended_stage_ids'] + past['ongoing_stage_ids']
+    if not started:
+        return []
+    base_stages = {stage['id']: stage for stage in base['stages']}
+    new_stages = data['stages']
+    if [stage.get('id') for stage in new_stages[:len(started)]] != started:
+        titles = ', '.join(f"'{base_stages[stage_id]['title']}' (id {stage_id})" for stage_id in started)
+        return [{'location': 'stages', 'messages': [
+            (f"The journey is under way: the stages that have begun ({titles}) stay first, "
+             "in this order, with their ids. New stages can only follow them.")
+        ]}]
+
+    errors = []
+    days = _stage_days(date.fromisoformat(data['start_date']), [stage['duration_days'] for stage in new_stages])
+    for index, stage_id in enumerate(started):
+        old, new, path = base_stages[stage_id], new_stages[index], f'stages[{index}]'
+        if stage_id in past['ended_stage_ids']:
+            # Only the budget may change, e.g. to move what was left to a later stage
+            fields = [field for field in _fields(old, new) if field['field'] != 'budget']
+            if fields or _child_changes(old, new, old['title']):
+                errors.append({'location': path, 'messages': [
+                    f"The stage '{old['title']}' is over and stays as it is; only its budget can change."
+                ]})
+        elif days[index][1] < today:
+            errors.append({'location': f'{path}.duration_days', 'messages': [
+                f"The traveller is in this stage; it must last at least until today ({today.isoformat()})."
+            ]})
+    return errors
+
+
+def _past_transportation_errors(base: dict, data: dict, past: dict) -> list:
+    """Transportations that have started stay unchanged, in their stage, with their ids."""
+    locked = set(past['transportation_ids'])
+    old = {
+        item['id']: (stage['id'], item)
+        for stage in base['stages']
+        for item in stage['transportations']
+        if item['id'] in locked
+    }
+    new = {
+        item.get('id'): (stage.get('id'), item, f'stages[{index}].transportations[{number}]')
+        for index, stage in enumerate(data['stages'])
+        for number, item in enumerate(stage['transportations'])
+        if item.get('id') in locked
+    }
+    errors = []
+    for item_id, (stage_id, item) in old.items():
+        message = (f"The transportation '{_label('transportations', item)}' (id {item_id}) has already "
+                   "started; keep it unchanged with its id.")
+        if item_id not in new:
+            errors.append({'location': 'stages', 'messages': [message]})
+            continue
+        new_stage_id, new_item, path = new[item_id]
+        if new_stage_id != stage_id or _fields(item, new_item):
+            errors.append({'location': path, 'messages': [message]})
+    return errors
+
+
+def _past_errors(base: dict, data: dict, past: dict | None, today: date) -> list:
+    if past is None:
+        return []
+    errors = []
+    if date.fromisoformat(base['start_date']) < today and data['start_date'] != base['start_date']:
+        errors.append({'location': 'start_date', 'messages': [
+            f"The journey has started; its start date stays {base['start_date']}."
+        ]})
+    else:
+        errors.extend(_started_stage_errors(base, data, past, today))
+    errors.extend(_past_transportation_errors(base, data, past))
+    return errors
+
+
+def _without_transportations(data: dict, ids: set) -> dict:
+    """A copy of the draft without the transportations ``ids``."""
+    return {**data, 'stages': [
+        {**stage, 'transportations': [item for item in stage['transportations'] if item.get('id') not in ids]}
+        for stage in data['stages']
+    ]}
+
+
+# ---------------------------------------------------------------------------
 # Checking
 # ---------------------------------------------------------------------------
 
@@ -259,7 +407,10 @@ def _id_errors(base: dict, draft) -> list:
     return errors
 
 
-def check_edit(user_id: int, journey_id: int, base: dict, payload) -> tuple[dict, list]:
+def check_edit(
+    user_id: int, journey_id: int, base: dict, payload,
+    today: date | None = None, now: datetime | None = None,
+) -> tuple[dict, list]:
     """
     Checks the changed draft ``payload`` against the journey's version ``base``.
 
@@ -267,14 +418,19 @@ def check_edit(user_id: int, journey_id: int, base: dict, payload) -> tuple[dict
     Raises ``DraftRejected`` for a malformed draft. Always rolls back: the
     check changes nothing.
     """
+    today = today or date.today()
     draft = trip_import_service.parse_draft(payload)
     data = draft.model_dump(mode='json')
+    past = past_parts(base, today, now)
     try:
         errors = _id_errors(base, draft)
+        errors.extend(_past_errors(base, data, past, today))
+        # Past transportations were checked above: they stay as they are
+        checked = _without_transportations(data, set(past['transportation_ids'])) if past else data
         # The changed journey as if it were new, without the journey it replaces
         journey_service.delete_journey(user_id, journey_id)
         try:
-            trip_import_service.import_draft(user_id, data)
+            trip_import_service.import_draft(user_id, checked)
         except DraftRejected as error:
             errors.extend(error.errors)
     finally:
@@ -355,7 +511,10 @@ def _base_index(base: dict) -> dict:
     }
 
 
-def apply_edit(user_id: int, journey: Journey, base: dict, payload) -> Journey:
+def apply_edit(
+    user_id: int, journey: Journey, base: dict, payload,
+    today: date | None = None, now: datetime | None = None,
+) -> Journey:
     """
     Changes ``journey`` to the draft ``payload``.
 
@@ -367,7 +526,7 @@ def apply_edit(user_id: int, journey: Journey, base: dict, payload) -> Journey:
         raise JourneyChanged('The journey was changed in the app since the planner read it.')
     journey_id = journey.id
 
-    _, errors = check_edit(user_id, journey_id, base, payload)
+    _, errors = check_edit(user_id, journey_id, base, payload, today, now)
     if errors:
         raise DraftRejected(errors)
 
